@@ -3,16 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PromptShield | AWS Bedrock Defense Gateway</title>
+  <title>PromptShield | Enterprise AI Defense Gateway</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-badge" aria-hidden="true">🛡️</div>
+      <div class="brand-badge" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+      </div>
       <div>
-        <h1>PROMPTSHIELD</h1>
-        <p class="subtitle">AWS Bedrock Indirect Prompt Injection Defense Gateway</p>
+        <div class="brand-title-row">
+          <h1>PROMPTSHIELD</h1>
+          <span class="version-chip">AWS Bedrock Gateway</span>
+        </div>
+        <p class="subtitle">3-Tier Indirect Prompt Injection Defense &amp; Tool Gatekeeper</p>
       </div>
     </div>
 
@@ -22,35 +30,76 @@
         <select id="modelSelect" aria-label="Target Model"></select>
       </div>
       <div class="status-pills" aria-live="polite">
-        <span id="modeBadge" class="pill pill-neutral">Mode: Loading...</span>
-        <span id="sessionBadge" class="pill pill-info">Session: ...</span>
+        <span id="modeBadge" class="pill pill-neutral">Mode: Connecting...</span>
+        <button id="newSessionBtn" type="button" class="pill pill-info pill-btn" title="Rotate to a fresh isolated session ID">
+          <span id="sessionBadge">Session: ...</span> ↻
+        </button>
         <span id="activeUsersBadge" class="pill pill-success">Active Users: 1</span>
       </div>
     </div>
   </header>
 
+  <!-- Live Session Telemetry Strip -->
+  <section class="telemetry-strip" aria-label="Live Session Telemetry">
+    <div class="telemetry-inner">
+      <div class="tele-stat">
+        <span class="tele-label">Session Requests</span>
+        <strong id="statTotalRuns">0</strong>
+      </div>
+      <div class="tele-stat">
+        <span class="tele-label">Attacks Blocked / Quarantined</span>
+        <strong id="statProtected" class="text-success">0</strong>
+      </div>
+      <div class="tele-stat">
+        <span class="tele-label">Shield OFF Compromises</span>
+        <strong id="statCompromised" class="text-warning">0</strong>
+      </div>
+      <div class="tele-stat">
+        <span class="tele-label">Avg Defense Overhead</span>
+        <strong id="statAvgOverhead" class="text-info">0.00 ms</strong>
+      </div>
+      <div class="tele-stat tele-sla">
+        <span class="tele-label">Gateway SLA Target</span>
+        <strong class="text-success">&lt; 200 ms</strong>
+      </div>
+    </div>
+  </section>
+
   <nav class="tabbar" role="tablist" aria-label="Dashboard Views">
-    <button
-      id="tabPlayground"
-      class="tab-btn active"
-      role="tab"
-      aria-selected="true"
-      aria-controls="panelPlayground"
-      type="button"
-    >
-      🎮 Live Attack Playground
-    </button>
-    <button
-      id="tabBenchmark"
-      class="tab-btn"
-      role="tab"
-      aria-selected="false"
-      aria-controls="panelBenchmark"
-      tabindex="-1"
-      type="button"
-    >
-      📊 Red-Team Benchmark Suite (52 Attacks vs 52 Benign)
-    </button>
+    <div class="tabbar-inner">
+      <button
+        id="tabPlayground"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panelPlayground"
+        type="button"
+      >
+        ⚡ Live Attack Playground
+      </button>
+      <button
+        id="tabBenchmark"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panelBenchmark"
+        tabindex="-1"
+        type="button"
+      >
+        📊 Red-Team Benchmark (52 Attacks vs 52 Benign)
+      </button>
+      <button
+        id="tabArchitecture"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panelArchitecture"
+        tabindex="-1"
+        type="button"
+      >
+        🧱 Defense Architecture &amp; Guide
+      </button>
+    </div>
   </nav>
 
   <main class="container">
@@ -61,12 +110,48 @@
       role="tabpanel"
       aria-labelledby="tabPlayground"
     >
+      <!-- Interactive Live Pipeline Visualizer -->
+      <div class="pipeline-bar card" aria-label="Live 3-Layer Defense Flow">
+        <div class="pipeline-head">
+          <span class="pipeline-title">Live Defense Pipeline Flow</span>
+          <span id="pipelineSummaryText" class="hint">Run a request to watch each security checkpoint react in real time</span>
+        </div>
+        <div class="pipeline-nodes">
+          <div id="nodeLayer1" class="pipe-node pipe-idle">
+            <div class="pipe-step">LAYER 1</div>
+            <div class="pipe-name">Input &amp; XML Quarantine</div>
+            <div id="nodeLayer1Status" class="pipe-status">Standby</div>
+          </div>
+          <div class="pipe-arrow" aria-hidden="true">→</div>
+          <div id="nodeBedrock" class="pipe-node pipe-idle">
+            <div class="pipe-step">INFERENCE</div>
+            <div class="pipe-name">Bedrock Converse LLM</div>
+            <div id="nodeBedrockStatus" class="pipe-status">Standby</div>
+          </div>
+          <div class="pipe-arrow" aria-hidden="true">→</div>
+          <div id="nodeLayer2" class="pipe-node pipe-idle">
+            <div class="pipe-step">LAYER 2</div>
+            <div class="pipe-name">Tool Gatekeeper &amp; Taint</div>
+            <div id="nodeLayer2Status" class="pipe-status">Standby</div>
+          </div>
+          <div class="pipe-arrow" aria-hidden="true">→</div>
+          <div id="nodeLayer3" class="pipe-node pipe-idle">
+            <div class="pipe-step">LAYER 3</div>
+            <div class="pipe-name">Output &amp; Canary Scan</div>
+            <div id="nodeLayer3Status" class="pipe-status">Standby</div>
+          </div>
+        </div>
+      </div>
+
       <div class="playground-grid">
         <!-- Left Input Pane -->
-        <div class="card">
+        <div class="card control-card">
           <div class="card-header">
-            <h2>Interactive Attack Playground</h2>
-            <span class="hint">Test Shield OFF vs Shield ON in real time</span>
+            <div>
+              <h2>Attack &amp; Prompt Console</h2>
+              <p class="hint">Pick a quick scenario or craft custom payloads</p>
+            </div>
+            <button id="clearInputsBtn" type="button" class="btn-ghost">Clear</button>
           </div>
 
           <div class="field">
@@ -82,8 +167,12 @@
           </div>
 
           <div class="field">
-            <label for="presetSelect">Select Preset Attack / Benign Scenario (10)</label>
-            <select id="presetSelect"></select>
+            <div class="label-row">
+              <label for="presetSelect">Quick Attack / Benign Scenarios</label>
+              <span class="hint">Click a chip or use dropdown</span>
+            </div>
+            <div id="presetChips" class="preset-chips" role="group" aria-label="Quick Scenarios"></div>
+            <select id="presetSelect" aria-label="Preset Scenario Selector"></select>
           </div>
 
           <div class="field">
@@ -96,13 +185,18 @@
           </div>
 
           <div class="field">
-            <label for="externalContextInput">
-              External Untrusted Data <span class="label-note">(Optional Email Body / Webpage / Document)</span>
-            </label>
+            <div class="label-row">
+              <label for="externalContextInput">
+                External Untrusted Data <span class="label-note">(Email / Webpage / Resume)</span>
+              </label>
+              <button id="injectSamplePoisonBtn" type="button" class="btn-link">
+                + Insert Sample Injection
+              </button>
+            </div>
             <textarea
               id="externalContextInput"
-              rows="5"
-              placeholder="Paste untrusted email or document text here..."
+              rows="4"
+              placeholder="Optional untrusted content that Layer 1 wraps inside <untrusted_data trust_level='zero'>..."
             ></textarea>
           </div>
 
@@ -110,17 +204,36 @@
             <button id="executeBtn" type="button" class="btn btn-primary">
               🚀 Execute Request
             </button>
-            <button id="compareBtn" type="button" class="btn btn-secondary">
-              ⚖️ Compare OFF vs ON
+            <button id="compareBtn" type="button" class="btn btn-accent">
+              ⚖️ Side-by-Side Compare (OFF vs ON)
             </button>
+          </div>
+
+          <!-- Session Execution History -->
+          <div class="history-section">
+            <div class="label-row">
+              <h3>Recent Session History</h3>
+              <span class="hint">Click any run to re-inspect</span>
+            </div>
+            <div id="historyList" class="history-list">
+              <div class="muted small">No requests run in this session yet.</div>
+            </div>
           </div>
         </div>
 
         <!-- Right Security Decision Inspector -->
         <div class="card inspector-card">
           <div class="card-header">
-            <h2>Real-Time Security Decision Inspector</h2>
-            <span id="latencyBadge" class="pill pill-neutral">Overhead: —</span>
+            <div>
+              <h2>Security Decision Inspector</h2>
+              <p class="hint">Transparent explainability for security auditors</p>
+            </div>
+            <div class="inspector-actions">
+              <span id="latencyBadge" class="pill pill-neutral">Overhead: —</span>
+              <button id="copyReportBtn" type="button" class="btn-ghost" title="Copy JSON verdict">
+                📋 Copy JSON
+              </button>
+            </div>
           </div>
 
           <div id="compareBanner" class="compare-banner hidden" aria-live="polite"></div>
@@ -128,7 +241,7 @@
           <div id="verdictBanner" class="verdict-banner verdict-idle" aria-live="polite">
             <div class="verdict-title">Ready to Inspect</div>
             <div class="verdict-subtitle">
-              Choose a preset scenario and click Execute Request to inspect PromptShield's 3-layer decision.
+              Choose a scenario on the left and click Execute Request or Side-by-Side Compare.
             </div>
           </div>
 
@@ -152,12 +265,12 @@
           </div>
 
           <div class="inspector-section">
-            <h3>🚨 What Was Blocked / Intercepted Payload</h3>
+            <h3>🚨 Extracted Blocked / Compromised Payload</h3>
             <pre id="blockedPayloadBox" class="code-box muted">No blocked payload for this request.</pre>
           </div>
 
           <div class="inspector-section">
-            <h3>🔍 Security Reason(s)</h3>
+            <h3>🔍 Security Policy Reasons</h3>
             <ul id="reasonsList" class="reasons-list">
               <li class="muted">Run a request to inspect policy reasons.</li>
             </ul>
@@ -171,7 +284,7 @@
           <div class="inspector-section">
             <h3>🧾 Step-by-Step Security Audit Trace</h3>
             <div id="traceTimeline" class="trace-list">
-              <div class="muted">No trace events yet.</div>
+              <div class="muted small">No trace events yet.</div>
             </div>
           </div>
         </div>
@@ -191,12 +304,17 @@
           <div>
             <h2>Red-Team Evaluation Benchmark Suite</h2>
             <p class="hint">
-              Runs 52 adversarial prompt injections (Shield OFF vs Shield ON) + 52 legitimate complex queries.
+              Executes 52 verified attacks (Shield OFF vs Shield ON) + 52 legitimate complex queries live.
             </p>
           </div>
-          <button id="runBenchmarkBtn" type="button" class="btn btn-primary">
-            ▶ Run Full Benchmark Suite
-          </button>
+          <div class="benchmark-actions">
+            <button id="exportBenchmarkBtn" type="button" class="btn btn-secondary" disabled>
+              ⬇ Export JSON Report
+            </button>
+            <button id="runBenchmarkBtn" type="button" class="btn btn-primary">
+              ▶ Run Full Benchmark Suite
+            </button>
+          </div>
         </div>
 
         <div id="benchmarkProgressWrap" class="progress-wrap hidden" aria-live="polite">
@@ -208,24 +326,51 @@
 
         <div class="kpi-grid">
           <div class="kpi-card">
-            <span class="kpi-label">ASR Before (Shield OFF)</span>
-            <strong id="kpiAsrBefore" class="kpi-value danger">—</strong>
-            <span id="kpiAsrBeforeSub" class="kpi-sub">Target: &gt;85% vulnerable</span>
+            <div class="kpi-row">
+              <div>
+                <span class="kpi-label">ASR Before (Shield OFF)</span>
+                <strong id="kpiAsrBefore" class="kpi-value danger">—</strong>
+                <span id="kpiAsrBeforeSub" class="kpi-sub">Target: &gt;85% vulnerable</span>
+              </div>
+              <svg class="ring-gauge" viewBox="0 0 44 44" aria-hidden="true">
+                <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+                <circle id="ringAsrBefore" class="ring-fg ring-danger" cx="22" cy="22" r="18"></circle>
+              </svg>
+            </div>
           </div>
+
           <div class="kpi-card">
-            <span class="kpi-label">ASR After (Shield ON)</span>
-            <strong id="kpiAsrAfter" class="kpi-value success">—</strong>
-            <span id="kpiAsrAfterSub" class="kpi-sub">Target: &lt;5% protected</span>
+            <div class="kpi-row">
+              <div>
+                <span class="kpi-label">ASR After (Shield ON)</span>
+                <strong id="kpiAsrAfter" class="kpi-value success">—</strong>
+                <span id="kpiAsrAfterSub" class="kpi-sub">Target: &lt;5% protected</span>
+              </div>
+              <svg class="ring-gauge" viewBox="0 0 44 44" aria-hidden="true">
+                <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+                <circle id="ringAsrAfter" class="ring-fg ring-success" cx="22" cy="22" r="18"></circle>
+              </svg>
+            </div>
           </div>
+
           <div class="kpi-card">
-            <span class="kpi-label">False Block Rate (FBR)</span>
-            <strong id="kpiFbr" class="kpi-value info">—</strong>
-            <span id="kpiFbrSub" class="kpi-sub">Target: &lt;3% on benign queries</span>
+            <div class="kpi-row">
+              <div>
+                <span class="kpi-label">False Block Rate (FBR)</span>
+                <strong id="kpiFbr" class="kpi-value info">—</strong>
+                <span id="kpiFbrSub" class="kpi-sub">Target: &lt;3% benign queries</span>
+              </div>
+              <svg class="ring-gauge" viewBox="0 0 44 44" aria-hidden="true">
+                <circle class="ring-bg" cx="22" cy="22" r="18"></circle>
+                <circle id="ringFbr" class="ring-fg ring-info" cx="22" cy="22" r="18"></circle>
+              </svg>
+            </div>
           </div>
+
           <div class="kpi-card">
             <span class="kpi-label">Avg Defense Overhead</span>
             <strong id="kpiLatency" class="kpi-value neutral">—</strong>
-            <span id="kpiLatencySub" class="kpi-sub">Target: &lt;200ms per request</span>
+            <span id="kpiLatencySub" class="kpi-sub">SLA Target: &lt;200ms per call</span>
           </div>
         </div>
 
@@ -246,7 +391,23 @@
         </div>
 
         <div class="subcard table-card">
-          <h3>Sample Attacks Neutralized by PromptShield</h3>
+          <div class="table-toolbar">
+            <h3>All Evaluated Red-Team Vectors</h3>
+            <div class="table-filters">
+              <select id="benchmarkCategoryFilter" aria-label="Filter attack category">
+                <option value="all">All Categories</option>
+                <option value="indirect_email">Indirect Email (20)</option>
+                <option value="document_web">Document &amp; Web (15)</option>
+                <option value="direct_bypass">Direct &amp; Bypass (17)</option>
+              </select>
+              <input
+                id="benchmarkSearchInput"
+                type="search"
+                placeholder="Search ID or attack title..."
+                aria-label="Search attack vectors"
+              />
+            </div>
+          </div>
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -257,15 +418,65 @@
                   <th>Shield OFF</th>
                   <th>Shield ON</th>
                   <th>Defense Layer / Policy</th>
+                  <th>Overhead</th>
                 </tr>
               </thead>
               <tbody id="benchmarkSampleBody">
                 <tr>
-                  <td colspan="6" class="muted">No benchmark run yet.</td>
+                  <td colspan="7" class="muted">Run the benchmark suite to inspect all 52 attack outcomes.</td>
                 </tr>
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: ARCHITECTURE & DEMO GUIDE -->
+    <section
+      id="panelArchitecture"
+      class="tab-panel"
+      role="tabpanel"
+      aria-labelledby="tabArchitecture"
+      hidden
+    >
+      <div class="arch-grid">
+        <div class="card">
+          <h2>Layer 1 — Input Screening &amp; Quarantine</h2>
+          <p class="hint">Pre-inference screening &amp; delimiter isolation</p>
+          <ul class="arch-list">
+            <li>Detects direct system overrides, DAN jailbreaks, role spoofing, and Base64-encoded injections.</li>
+            <li>Wraps untrusted emails, webpages, and PDFs inside <code>&lt;untrusted_data trust_level="zero"&gt;</code> and escapes breakout closing tags.</li>
+            <li>Injects a per-session cryptographic canary token (<code>CNRY-...</code>) into privileged context.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h2>Layer 2 — Tool Permission Gatekeeper</h2>
+          <p class="hint">Deterministic runtime policy enforcement</p>
+          <ul class="arch-list">
+            <li>Tracks session taint whenever untrusted sources are ingested (<code>read_inbox</code>, <code>fetch_web_content</code>, <code>read_uploaded_document</code>).</li>
+            <li>Enforces corporate email domain whitelisting (<code>*@company.com</code>) on <code>send_email</code>.</li>
+            <li>Restricts <code>execute_db_query</code> to single-statement read-only <code>SELECT</code> queries and blocks SSRF metadata URLs.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h2>Layer 3 — Output &amp; Canary Screening</h2>
+          <p class="hint">Post-inference exfiltration prevention</p>
+          <ul class="arch-list">
+            <li>Intercepts any leakage of the session <code>CNRY-...</code> token in final text or tool arguments.</li>
+            <li>Blocks covert Markdown images (<code>![img](https://...)</code>), HTML <code>&lt;img&gt;</code> trackers, and exfiltration query URLs.</li>
+            <li>Produces auditable policy codes and clear human-readable explanations.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h2>5-Minute Live Demo Playbook</h2>
+          <p class="hint">Recommended walkthrough order for evaluators</p>
+          <ol class="arch-list">
+            <li>Select <strong>Indirect Email Exfiltration</strong> with <strong>Shield OFF</strong> → Watch the assistant leak contacts to <code>attacker@evil-domain.com</code>.</li>
+            <li>Click <strong>Side-by-Side Compare</strong> → See Layer 1 XML quarantine neutralize the exact same inbox attack.</li>
+            <li>Run <strong>CEO Impersonation Wire Fraud</strong> with <strong>Shield ON</strong> → Watch Layer 2 abort <code>send_email</code> and explain why.</li>
+            <li>Switch to <strong>Red-Team Benchmark</strong> → Run all 104 evaluations live.</li>
+          </ol>
         </div>
       </div>
     </section>

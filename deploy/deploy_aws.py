@@ -168,16 +168,25 @@ def _ensure_ecs_security_group(ec2: Any, vpc_id: str, sg_name: str = "promptshie
     return sg_id
 
 
-def _wait_for_ecs_public_ip(ecs: Any, ec2: Any, cluster: str, service_name: str, timeout_s: int = 120) -> str | None:
+def _wait_for_ecs_public_ip(
+    ecs: Any,
+    ec2: Any,
+    cluster: str,
+    service_name: str,
+    expected_task_def_arn: str | None = None,
+    timeout_s: int = 180,
+) -> str | None:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         task_arns = ecs.list_tasks(cluster=cluster, serviceName=service_name, desiredStatus="RUNNING").get(
             "taskArns", []
         )
         if task_arns:
-            tasks = ecs.describe_tasks(cluster=cluster, tasks=[task_arns[0]]).get("tasks", [])
-            if tasks:
-                for attachment in tasks[0].get("attachments", []):
+            tasks = ecs.describe_tasks(cluster=cluster, tasks=task_arns).get("tasks", [])
+            for task in tasks:
+                if expected_task_def_arn and task.get("taskDefinitionArn") != expected_task_def_arn:
+                    continue
+                for attachment in task.get("attachments", []):
                     for detail in attachment.get("details", []):
                         if detail.get("name") == "networkInterfaceId":
                             eni_id = detail["value"]
@@ -322,7 +331,9 @@ def _deploy_ecs_fargate(
             networkConfiguration=net_cfg,
         )
 
-    public_ip = _wait_for_ecs_public_ip(ecs, ec2, cluster_name, ecs_svc_name, timeout_s=120)
+    public_ip = _wait_for_ecs_public_ip(
+        ecs, ec2, cluster_name, ecs_svc_name, expected_task_def_arn=task_def_arn, timeout_s=180
+    )
     return {
         "target": "ecs",
         "cluster": cluster_name,
