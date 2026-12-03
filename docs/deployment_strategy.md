@@ -9,8 +9,15 @@ Deploy **PromptShield** (FastAPI Defense Gateway + Multi-User Web UI) with:
 
 ---
 
-## 2. End-to-End Automated Pipeline
+## 2. End-to-End Automated Pipelines
 
+### Path A: Zero-Local-Docker Cloud Bootstrap (Direct to AWS ECS Fargate)
+Used when local Docker is unavailable and GitHub Actions Secrets are not yet configured:
+1. Run `python -m deploy.deploy_aws --target ecs --no-docker --mock-cloud`
+2. ECS Fargate pulls `public.ecr.aws/docker/library/python:3.12-slim` from Amazon ECR Public.
+3. The task bootstraps `main.tar.gz` from GitHub, installs `requirements.txt`, attaches least-privilege `PromptShieldECSTaskRole`, and launches `uvicorn backend.app:app` on port `8000`.
+
+### Path B: GitHub Actions CI/CD (`.github/workflows/ci-cd.yml`)
 ```
 git push origin main
         │

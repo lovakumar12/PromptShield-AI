@@ -198,6 +198,7 @@ def _deploy_ecs_fargate(
     image_uri: str,
     service_name: str,
     use_mock_in_cloud: bool,
+    bootstrap_repo_tarball: str | None = None,
 ) -> dict[str, Any]:
     cluster_name = "promptshield-cluster"
     log_group = "/ecs/promptshield-gateway"
@@ -232,6 +233,40 @@ def _deploy_ecs_fargate(
     ecs = session.client("ecs")
     ecs.create_cluster(clusterName=cluster_name)
 
+    container_def: dict[str, Any] = {
+        "name": "promptshield",
+        "image": image_uri,
+        "essential": True,
+        "portMappings": [{"containerPort": 8000, "hostPort": 8000, "protocol": "tcp"}],
+        "environment": [
+            {"name": "AWS_REGION", "value": settings.aws_region},
+            {"name": "DEFAULT_MODEL_ID", "value": settings.default_model_id},
+            {"name": "USE_MOCK_BEDROCK", "value": "true" if use_mock_in_cloud else "false"},
+        ],
+        "logConfiguration": {
+            "logDriver": "awslogs",
+            "options": {
+                "awslogs-group": log_group,
+                "awslogs-region": settings.aws_region,
+                "awslogs-stream-prefix": "ecs",
+            },
+        },
+    }
+    if bootstrap_repo_tarball:
+        bootstrap_py = (
+            "import os, shutil, tarfile, urllib.request; "
+            f"urllib.request.urlretrieve('{bootstrap_repo_tarball}', '/tmp/src.tar.gz'); "
+            "tarfile.open('/tmp/src.tar.gz', 'r:gz').extractall('/tmp/src'); "
+            "root = next(os.scandir('/tmp/src')).path; "
+            "shutil.copytree(root, '/app', dirs_exist_ok=True)"
+        )
+        container_def["entryPoint"] = ["sh", "-c"]
+        container_def["command"] = [
+            f'python -c "{bootstrap_py}" && cd /app && '
+            "pip install --no-cache-dir -r requirements.txt && "
+            "uvicorn backend.app:app --host 0.0.0.0 --port 8000"
+        ]
+
     task_def_resp = ecs.register_task_definition(
         family=service_name,
         networkMode="awsvpc",
@@ -240,27 +275,7 @@ def _deploy_ecs_fargate(
         memory="1024",
         executionRoleArn=exec_role_arn,
         taskRoleArn=task_role_arn,
-        containerDefinitions=[
-            {
-                "name": "promptshield",
-                "image": image_uri,
-                "essential": True,
-                "portMappings": [{"containerPort": 8000, "hostPort": 8000, "protocol": "tcp"}],
-                "environment": [
-                    {"name": "AWS_REGION", "value": settings.aws_region},
-                    {"name": "DEFAULT_MODEL_ID", "value": settings.default_model_id},
-                    {"name": "USE_MOCK_BEDROCK", "value": "true" if use_mock_in_cloud else "false"},
-                ],
-                "logConfiguration": {
-                    "logDriver": "awslogs",
-                    "options": {
-                        "awslogs-group": log_group,
-                        "awslogs-region": settings.aws_region,
-                        "awslogs-stream-prefix": "ecs",
-                    },
-                },
-            }
-        ],
+        containerDefinitions=[container_def],
     )
     task_def_arn = str(task_def_resp["taskDefinition"]["taskDefinitionArn"])
 
@@ -396,6 +411,7 @@ def deploy(
     image_tag: str = "latest",
     explicit_image_uri: str | None = None,
     skip_build: bool = False,
+    no_docker: bool = False,
     use_mock_in_cloud: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
@@ -405,6 +421,7 @@ def deploy(
         return {
             "dry_run": True,
             "target": target,
+            "no_docker": no_docker,
             "aws_region": settings.aws_region,
             "has_aws_credentials": settings.has_aws_credentials(),
             "service_name": service_name,
@@ -416,6 +433,18 @@ def deploy(
     session = _create_boto3_session(settings)
     identity = session.client("sts").get_caller_identity()
     print(f"Authenticated AWS Account: {identity['Account']} ({identity['Arn']})")
+
+    if no_docker:
+        if target != "ecs":
+            raise ValueError("--no-docker bootstrap is supported only with --target ecs.")
+        return _deploy_ecs_fargate(
+            session=session,
+            settings=settings,
+            image_uri="public.ecr.aws/docker/library/python:3.12-slim",
+            service_name=service_name,
+            use_mock_in_cloud=use_mock_in_cloud,
+            bootstrap_repo_tarball="https://github.com/lovakumar12/PromptShield-AI/archive/refs/heads/main.tar.gz",
+        )
 
     image_uri = _build_and_push_image(
         session.client("ecr"),
@@ -533,6 +562,7 @@ if __name__ == "__main__":
     parser.add_argument("--target", choices=["ecs", "apprunner"], default="ecs", help="AWS compute target")
     parser.add_argument("--image-uri", default=None, help="Pre-pushed ECR image URI (used in CI/CD)")
     parser.add_argument("--skip-build", action="store_true", help="Skip local docker build/push")
+    parser.add_argument("--no-docker", action="store_true", help="Deploy ECS using public python:3.12-slim + GitHub bootstrap")
     parser.add_argument("--dry-run", action="store_true", help="Print deployment plan without AWS calls")
     parser.add_argument("--check-only", action="store_true", help="Verify STS, live Bedrock, and Docker readiness")
     parser.add_argument("--list-models", action="store_true", help="List active Bedrock models & inference profiles")
@@ -549,6 +579,7 @@ if __name__ == "__main__":
                     target=args.target,
                     explicit_image_uri=args.image_uri,
                     skip_build=args.skip_build,
+                    no_docker=args.no_docker,
                     use_mock_in_cloud=args.mock_cloud,
                     dry_run=args.dry_run,
                 ),
