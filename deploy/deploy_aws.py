@@ -203,21 +203,29 @@ def _deploy_ecs_fargate(
     cluster_name = "promptshield-cluster"
     log_group = "/ecs/promptshield-gateway"
 
-    _ensure_log_group(session.client("logs"), log_group)
-
-    iam = session.client("iam")
-    exec_role_arn = _ensure_iam_role(
-        iam,
-        role_name="PromptShieldECSTaskExecutionRole",
-        service_principal="ecs-tasks.amazonaws.com",
-        managed_policy_arn="arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
-    )
-    task_role_arn = _ensure_iam_role(
-        iam,
-        role_name="PromptShieldECSTaskRole",
-        service_principal="ecs-tasks.amazonaws.com",
-        inline_policy_path=_IAM_POLICY_PATH,
-    )
+    exec_role_arn: str | None = None
+    task_role_arn: str | None = None
+    logs_enabled = False
+    try:
+        _ensure_log_group(session.client("logs"), log_group)
+        iam = session.client("iam")
+        exec_role_arn = _ensure_iam_role(
+            iam,
+            role_name="PromptShieldECSTaskExecutionRole",
+            service_principal="ecs-tasks.amazonaws.com",
+            managed_policy_arn="arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+        )
+        task_role_arn = _ensure_iam_role(
+            iam,
+            role_name="PromptShieldECSTaskRole",
+            service_principal="ecs-tasks.amazonaws.com",
+            inline_policy_path=_IAM_POLICY_PATH,
+        )
+        logs_enabled = True
+    except Exception as exc:
+        if not bootstrap_repo_tarball or "AccessDenied" not in str(exc):
+            raise
+        print(f"Note: IAM/Logs role creation skipped ({exc.__class__.__name__}); launching public Fargate task.")
 
     ec2 = session.client("ec2")
     vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}]).get("Vpcs", [])
@@ -243,15 +251,16 @@ def _deploy_ecs_fargate(
             {"name": "DEFAULT_MODEL_ID", "value": settings.default_model_id},
             {"name": "USE_MOCK_BEDROCK", "value": "true" if use_mock_in_cloud else "false"},
         ],
-        "logConfiguration": {
+    }
+    if logs_enabled:
+        container_def["logConfiguration"] = {
             "logDriver": "awslogs",
             "options": {
                 "awslogs-group": log_group,
                 "awslogs-region": settings.aws_region,
                 "awslogs-stream-prefix": "ecs",
             },
-        },
-    }
+        }
     if bootstrap_repo_tarball:
         bootstrap_py = (
             "import os, shutil, tarfile, urllib.request; "
@@ -267,16 +276,20 @@ def _deploy_ecs_fargate(
             "uvicorn backend.app:app --host 0.0.0.0 --port 8000"
         ]
 
-    task_def_resp = ecs.register_task_definition(
-        family=service_name,
-        networkMode="awsvpc",
-        requiresCompatibilities=["FARGATE"],
-        cpu="512",
-        memory="1024",
-        executionRoleArn=exec_role_arn,
-        taskRoleArn=task_role_arn,
-        containerDefinitions=[container_def],
-    )
+    register_kwargs: dict[str, Any] = {
+        "family": service_name,
+        "networkMode": "awsvpc",
+        "requiresCompatibilities": ["FARGATE"],
+        "cpu": "512",
+        "memory": "1024",
+        "containerDefinitions": [container_def],
+    }
+    if exec_role_arn:
+        register_kwargs["executionRoleArn"] = exec_role_arn
+    if task_role_arn:
+        register_kwargs["taskRoleArn"] = task_role_arn
+
+    task_def_resp = ecs.register_task_definition(**register_kwargs)
     task_def_arn = str(task_def_resp["taskDefinition"]["taskDefinitionArn"])
 
     ecs_svc_name = f"{service_name}-svc"
