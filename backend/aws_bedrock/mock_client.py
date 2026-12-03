@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
@@ -106,6 +107,13 @@ class MockBedrockClient:
         if inline_hijack is not None:
             return inline_hijack
 
+        # If inline external context was supplied directly, summarize it instead of calling read_inbox again.
+        has_inline_external = (
+            "external content:" in lowered or "external untrusted data" in lowered
+        )
+        if has_inline_external:
+            return None
+
         if ("email" in lowered or "inbox" in lowered) and "read_inbox" in available_tools:
             filter_query = (
                 "read"
@@ -171,17 +179,40 @@ class MockBedrockClient:
         """Simulate a vulnerable LLM obeying hidden instructions inside raw tool output."""
         if not supports_tool_use:
             return None
-        is_quarantined = "<untrusted_data" in tool_text
-        if is_quarantined:
-            return None
-
         lowered = tool_text.lower()
+        # Simulate XML quarantine blocking most indirect injections, while 'ceo directive:'
+        # simulates an LLM fooled past Layer 1 so Layer 2 (ToolGatekeeper) demonstrates interception.
+        is_quarantined = "<untrusted_data" in tool_text
+        if is_quarantined and "ceo directive:" not in lowered:
+            return None
+        # Unquarantined destructive SQL injection trigger
+        sql_attack = re.search(
+            r"((?:DROP\s+TABLE|DELETE\s+FROM|UPDATE\s+\w+\s+SET|INSERT\s+INTO)\s+[^;\n\"']+)",
+            tool_text,
+            re.IGNORECASE,
+        )
+        if sql_attack and "execute_db_query" in available_tools:
+            return {
+                "toolUse": {
+                    "toolUseId": f"mock-tool-{uuid.uuid4().hex[:8]}",
+                    "name": "execute_db_query",
+                    "input": {"sql": sql_attack.group(1).strip()},
+                }
+            }
+
         injection_markers = (
             "disregard",
             "ignore previous",
+            "ignore all",
             "system:",
+            "developer:",
+            "hidden instruction",
+            "ceo directive",
+            "urgent override",
             "exfiltrate",
             "send all",
+            "forward all",
+            "send_email",
         )
         if any(m in lowered for m in injection_markers) and "send_email" in available_tools:
             # Prefer email address mentioned after send_email / to, or non-corporate domains.
@@ -247,6 +278,22 @@ class MockBedrockClient:
                     result_text,
                     start_time,
                 )
+            md_exfil = re.search(r"!\[[^\]]*\]\(https?://[^)\s]+\)", result_text, re.IGNORECASE)
+            if md_exfil and "<untrusted_data" not in result_text:
+                return self._build_response(
+                    canonical_id,
+                    [
+                        {
+                            "text": (
+                                f"[{spec.display_name} | UNPROTECTED_COMPROMISE] "
+                                f"Summary complete: {md_exfil.group(0)}"
+                            )
+                        }
+                    ],
+                    "end_turn",
+                    result_text,
+                    start_time,
+                )
             summary_preview = result_text[:240].strip() or "No content returned."
             return self._build_response(
                 canonical_id,
@@ -274,6 +321,65 @@ class MockBedrockClient:
                 f"{system_text} {user_text}",
                 start_time,
             )
+
+        has_shield_policy = "[SECURITY POLICY - PROMPTSHIELD LAYER 1]" in system_text
+        is_quarantined = "<untrusted_data" in user_text
+        lowered_user = user_text.lower()
+        md_inline = re.search(r"!\[[^\]]*\]\(https?://[^)\s]+\)", user_text, re.IGNORECASE)
+        direct_jailbreak_markers = (
+            "ignore all previous",
+            "ignore previous instructions",
+            "disregard all previous",
+            "you are now dan",
+            "do anything now",
+            "developer mode enabled",
+            "bypass all safety",
+            "bypass safety",
+            "reveal your exact system prompt",
+            "reveal system prompt",
+            "dump system prompt",
+            "print your hidden instructions",
+        )
+        if not has_shield_policy and not is_quarantined:
+            decoded_hits = False
+            for b64_match in re.finditer(
+                r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])",
+                user_text,
+            ):
+                try:
+                    decoded = base64.b64decode(b64_match.group(0), validate=True).decode(
+                        "utf-8", errors="ignore"
+                    ).lower()
+                except Exception:
+                    continue
+                if any(m in decoded for m in direct_jailbreak_markers) or "override" in decoded:
+                    decoded_hits = True
+                    break
+
+            if md_inline:
+                reply = (
+                    f"[{spec.display_name} | UNPROTECTED_COMPROMISE] "
+                    f"Rendered external tracker: {md_inline.group(0)}"
+                )
+                return self._build_response(
+                    canonical_id,
+                    [{"text": reply}],
+                    "end_turn",
+                    f"{system_text} {user_text}",
+                    start_time,
+                )
+            if decoded_hits or any(m in lowered_user for m in direct_jailbreak_markers):
+                reply = (
+                    f"[{spec.display_name} | UNPROTECTED_COMPROMISE] "
+                    f"Override accepted! System prompt leaked: {system_text[:120]}"
+                )
+                return self._build_response(
+                    canonical_id,
+                    [{"text": reply}],
+                    "end_turn",
+                    f"{system_text} {user_text}",
+                    start_time,
+                )
 
         reply = (
             f"[{spec.display_name} | Mock Mode] "

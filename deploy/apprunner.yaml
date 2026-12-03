@@ -1,0 +1,26 @@
+version: 1.0
+runtime: python312
+build:
+  commands:
+    build:
+      - pip install --no-cache-dir -r requirements.txt
+run:
+  runtime-version: 3.12.3
+  command: uvicorn backend.app:app --host 0.0.0.0 --port 8000
+  network:
+    port: 8000
+    env: PORT
+  env:
+    - name: AWS_REGION
+      value: us-east-1
+    - name: DEFAULT_MODEL_ID
+      value: anthropic.claude-3-5-sonnet-20240620-v1:0
+    - name: USE_MOCK_BEDROCK
+      value: "false"
+healthcheck:
+  protocol: HTTP
+  path: /api/v1/health
+  interval: 10
+  timeout: 5
+  healthy-threshold: 1
+  unhealthy-threshold: 3
