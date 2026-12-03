@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from deploy.deploy_aws import deploy
 from deploy.verify_deploy import (
     run_all_checks,
     validate_apprunner,
+    validate_cicd_workflow,
     validate_docs_and_script,
     validate_dockerfile,
     validate_iam_policy,
@@ -33,5 +35,19 @@ def test_apprunner_and_docs_are_valid() -> None:
     assert "demo_guide.md" in docs_summary
     assert "deploy_aws.sh" in docs_summary
 
+    cicd = validate_cicd_workflow()
+    assert "ci-test-and-benchmark" in cicd["jobs"]
+    assert "cd-deploy-aws-ecs" in cicd["jobs"]
+
+    dry = deploy(target="ecs", dry_run=True)
+    assert dry["dry_run"] is True
+    assert dry["target"] == "ecs"
+
     full = run_all_checks()
-    assert set(full.keys()) == {"dockerfile", "iam_policy", "apprunner", "docs_and_script"}
+    assert set(full.keys()) == {
+        "dockerfile",
+        "iam_policy",
+        "apprunner",
+        "cicd_workflow",
+        "docs_and_script",
+    }

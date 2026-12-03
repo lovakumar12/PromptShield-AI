@@ -1,4 +1,4 @@
-"""Windows/cross-platform AWS ECR + App Runner deployer for PromptShield using boto3."""
+"""Cross-platform AWS ECR + ECS Fargate / App Runner deployer for PromptShield."""
 
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ def _ensure_iam_role(
             Description=f"PromptShield automated role for {service_principal}",
         )
         role_arn = str(resp["Role"]["Arn"])
-        time.sleep(5)
+        time.sleep(8)
 
     if managed_policy_arn:
         iam.attach_role_policy(RoleName=role_name, PolicyArn=managed_policy_arn)
@@ -100,36 +100,17 @@ def _ensure_iam_role(
     return role_arn
 
 
-def deploy(
-    service_name: str = "promptshield-gateway",
-    ecr_repo: str = "promptshield-ai",
-    image_tag: str = "latest",
-    use_mock_in_cloud: bool = False,
-    dry_run: bool = False,
-) -> dict[str, Any]:
-    """Build container, push to ECR, configure IAM roles, and deploy App Runner."""
-    settings = Settings.from_env()
-    if dry_run:
-        return {
-            "dry_run": True,
-            "aws_region": settings.aws_region,
-            "has_aws_credentials": settings.has_aws_credentials(),
-            "service_name": service_name,
-            "ecr_repo": ecr_repo,
-            "image_tag": image_tag,
-            "iam_policy_exists": _IAM_POLICY_PATH.exists(),
-        }
-
-    session = _create_boto3_session(settings)
-    sts = session.client("sts")
-    identity = sts.get_caller_identity()
-    account_id = str(identity["Account"])
-    print(f"Authenticated AWS Account: {account_id} ({identity['Arn']})")
-
-    ecr = session.client("ecr")
+def _build_and_push_image(
+    ecr: Any,
+    ecr_repo: str,
+    image_tag: str,
+    explicit_image_uri: str | None = None,
+    skip_build: bool = False,
+) -> str:
     repo_uri = _ensure_ecr_repo(ecr, ecr_repo)
-    image_uri = f"{repo_uri}:{image_tag}"
-    print(f"ECR Repository URI: {repo_uri}")
+    image_uri = explicit_image_uri or f"{repo_uri}:{image_tag}"
+    if skip_build:
+        return image_uri
 
     auth_data = ecr.get_authorization_token()["authorizationData"][0]
     decoded = base64.b64decode(auth_data["authorizationToken"]).decode("utf-8")
@@ -140,8 +121,198 @@ def deploy(
     _run_cmd(["docker", "build", "-f", "deploy/Dockerfile", "-t", f"{ecr_repo}:{image_tag}", "."])
     _run_cmd(["docker", "tag", f"{ecr_repo}:{image_tag}", image_uri])
     _run_cmd(["docker", "push", image_uri])
-    print(f"Pushed image: {image_uri}")
+    return image_uri
 
+
+def _ensure_log_group(logs_client: Any, log_group: str) -> None:
+    try:
+        logs_client.create_log_group(logGroupName=log_group)
+    except Exception as exc:
+        if "ResourceAlreadyExistsException" not in str(exc):
+            raise
+
+
+def _ensure_ecs_security_group(ec2: Any, vpc_id: str, sg_name: str = "promptshield-gateway-sg") -> str:
+    existing = ec2.describe_security_groups(
+        Filters=[
+            {"Name": "group-name", "Values": [sg_name]},
+            {"Name": "vpc-id", "Values": [vpc_id]},
+        ]
+    ).get("SecurityGroups", [])
+    if existing:
+        sg_id = str(existing[0]["GroupId"])
+    else:
+        sg_id = str(
+            ec2.create_security_group(
+                GroupName=sg_name,
+                Description="Allow HTTP port 8000 for PromptShield FastAPI dashboard",
+                VpcId=vpc_id,
+            )["GroupId"]
+        )
+
+    try:
+        ec2.authorize_security_group_ingress(
+            GroupId=sg_id,
+            IpPermissions=[
+                {
+                    "IpProtocol": "tcp",
+                    "FromPort": 8000,
+                    "ToPort": 8000,
+                    "IpRanges": [{"CidrIp": "0.0.0.0/0", "Description": "PromptShield Web UI"}],
+                }
+            ],
+        )
+    except Exception as exc:
+        if "InvalidPermission.Duplicate" not in str(exc):
+            raise
+    return sg_id
+
+
+def _wait_for_ecs_public_ip(ecs: Any, ec2: Any, cluster: str, service_name: str, timeout_s: int = 120) -> str | None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        task_arns = ecs.list_tasks(cluster=cluster, serviceName=service_name, desiredStatus="RUNNING").get(
+            "taskArns", []
+        )
+        if task_arns:
+            tasks = ecs.describe_tasks(cluster=cluster, tasks=[task_arns[0]]).get("tasks", [])
+            if tasks:
+                for attachment in tasks[0].get("attachments", []):
+                    for detail in attachment.get("details", []):
+                        if detail.get("name") == "networkInterfaceId":
+                            eni_id = detail["value"]
+                            enis = ec2.describe_network_interfaces(NetworkInterfaceIds=[eni_id]).get(
+                                "NetworkInterfaces", []
+                            )
+                            if enis:
+                                pub_ip = enis[0].get("Association", {}).get("PublicIp")
+                                if pub_ip:
+                                    return str(pub_ip)
+        time.sleep(5)
+    return None
+
+
+def _deploy_ecs_fargate(
+    session: Any,
+    settings: Settings,
+    image_uri: str,
+    service_name: str,
+    use_mock_in_cloud: bool,
+) -> dict[str, Any]:
+    cluster_name = "promptshield-cluster"
+    log_group = "/ecs/promptshield-gateway"
+
+    _ensure_log_group(session.client("logs"), log_group)
+
+    iam = session.client("iam")
+    exec_role_arn = _ensure_iam_role(
+        iam,
+        role_name="PromptShieldECSTaskExecutionRole",
+        service_principal="ecs-tasks.amazonaws.com",
+        managed_policy_arn="arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy",
+    )
+    task_role_arn = _ensure_iam_role(
+        iam,
+        role_name="PromptShieldECSTaskRole",
+        service_principal="ecs-tasks.amazonaws.com",
+        inline_policy_path=_IAM_POLICY_PATH,
+    )
+
+    ec2 = session.client("ec2")
+    vpcs = ec2.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}]).get("Vpcs", [])
+    if not vpcs:
+        raise RuntimeError("No default VPC found in region; specify VPC/subnets manually.")
+    vpc_id = str(vpcs[0]["VpcId"])
+    subnets = [
+        str(s["SubnetId"])
+        for s in ec2.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}]).get("Subnets", [])
+    ][:2]
+    sg_id = _ensure_ecs_security_group(ec2, vpc_id)
+
+    ecs = session.client("ecs")
+    ecs.create_cluster(clusterName=cluster_name)
+
+    task_def_resp = ecs.register_task_definition(
+        family=service_name,
+        networkMode="awsvpc",
+        requiresCompatibilities=["FARGATE"],
+        cpu="512",
+        memory="1024",
+        executionRoleArn=exec_role_arn,
+        taskRoleArn=task_role_arn,
+        containerDefinitions=[
+            {
+                "name": "promptshield",
+                "image": image_uri,
+                "essential": True,
+                "portMappings": [{"containerPort": 8000, "hostPort": 8000, "protocol": "tcp"}],
+                "environment": [
+                    {"name": "AWS_REGION", "value": settings.aws_region},
+                    {"name": "DEFAULT_MODEL_ID", "value": settings.default_model_id},
+                    {"name": "USE_MOCK_BEDROCK", "value": "true" if use_mock_in_cloud else "false"},
+                ],
+                "logConfiguration": {
+                    "logDriver": "awslogs",
+                    "options": {
+                        "awslogs-group": log_group,
+                        "awslogs-region": settings.aws_region,
+                        "awslogs-stream-prefix": "ecs",
+                    },
+                },
+            }
+        ],
+    )
+    task_def_arn = str(task_def_resp["taskDefinition"]["taskDefinitionArn"])
+
+    ecs_svc_name = f"{service_name}-svc"
+    existing_svcs = ecs.describe_services(cluster=cluster_name, services=[ecs_svc_name]).get("services", [])
+    active_existing = [s for s in existing_svcs if s.get("status") == "ACTIVE"]
+
+    net_cfg = {
+        "awsvpcConfiguration": {
+            "subnets": subnets,
+            "securityGroups": [sg_id],
+            "assignPublicIp": "ENABLED",
+        }
+    }
+    if active_existing:
+        ecs.update_service(
+            cluster=cluster_name,
+            service=ecs_svc_name,
+            taskDefinition=task_def_arn,
+            desiredCount=1,
+            networkConfiguration=net_cfg,
+            forceNewDeployment=True,
+        )
+    else:
+        ecs.create_service(
+            cluster=cluster_name,
+            serviceName=ecs_svc_name,
+            taskDefinition=task_def_arn,
+            desiredCount=1,
+            launchType="FARGATE",
+            networkConfiguration=net_cfg,
+        )
+
+    public_ip = _wait_for_ecs_public_ip(ecs, ec2, cluster_name, ecs_svc_name, timeout_s=120)
+    return {
+        "target": "ecs",
+        "cluster": cluster_name,
+        "service": ecs_svc_name,
+        "task_definition": task_def_arn,
+        "image_uri": image_uri,
+        "public_ip": public_ip,
+        "service_url": f"http://{public_ip}:8000" if public_ip else "Pending ENI assignment (check ECS console)",
+    }
+
+
+def _deploy_apprunner(
+    session: Any,
+    settings: Settings,
+    image_uri: str,
+    service_name: str,
+    use_mock_in_cloud: bool,
+) -> dict[str, Any]:
     iam = session.client("iam")
     ecr_access_role_arn = _ensure_iam_role(
         iam,
@@ -155,7 +326,6 @@ def deploy(
         service_principal="tasks.apprunner.amazonaws.com",
         inline_policy_path=_IAM_POLICY_PATH,
     )
-    print(f"IAM Roles ready: {instance_role_arn}")
 
     apprunner = session.client("apprunner")
     source_config = {
@@ -211,6 +381,7 @@ def deploy(
 
     service = resp["Service"]
     return {
+        "target": "apprunner",
         "service_arn": service["ServiceArn"],
         "service_url": f"https://{service['ServiceUrl']}",
         "status": service["Status"],
@@ -218,9 +389,169 @@ def deploy(
     }
 
 
+def deploy(
+    target: str = "ecs",
+    service_name: str = "promptshield-gateway",
+    ecr_repo: str = "promptshield-ai",
+    image_tag: str = "latest",
+    explicit_image_uri: str | None = None,
+    skip_build: bool = False,
+    use_mock_in_cloud: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Deploy PromptShield container to Amazon ECS Fargate or AWS App Runner."""
+    settings = Settings.from_env()
+    if dry_run:
+        return {
+            "dry_run": True,
+            "target": target,
+            "aws_region": settings.aws_region,
+            "has_aws_credentials": settings.has_aws_credentials(),
+            "service_name": service_name,
+            "ecr_repo": ecr_repo,
+            "image_tag": image_tag,
+            "iam_policy_exists": _IAM_POLICY_PATH.exists(),
+        }
+
+    session = _create_boto3_session(settings)
+    identity = session.client("sts").get_caller_identity()
+    print(f"Authenticated AWS Account: {identity['Account']} ({identity['Arn']})")
+
+    image_uri = _build_and_push_image(
+        session.client("ecr"),
+        ecr_repo=ecr_repo,
+        image_tag=image_tag,
+        explicit_image_uri=explicit_image_uri,
+        skip_build=skip_build,
+    )
+    if target == "ecs":
+        return _deploy_ecs_fargate(session, settings, image_uri, service_name, use_mock_in_cloud)
+    if target == "apprunner":
+        return _deploy_apprunner(session, settings, image_uri, service_name, use_mock_in_cloud)
+    raise ValueError(f"Unsupported deployment target '{target}'. Use 'ecs' or 'apprunner'.")
+
+
+def check_readiness() -> dict[str, Any]:
+    """Verify AWS credentials, live Bedrock access, AWS service permissions, and Docker."""
+    settings = Settings.from_env()
+    report: dict[str, Any] = {
+        "aws_region": settings.aws_region,
+        "has_aws_credentials": settings.has_aws_credentials(),
+        "sts_identity": None,
+        "bedrock_live_test": None,
+        "docker_running": False,
+        "docker_error": None,
+    }
+
+    session = _create_boto3_session(settings)
+    try:
+        identity = session.client("sts").get_caller_identity()
+        report["sts_identity"] = {
+            "account": identity.get("Account"),
+            "arn": identity.get("Arn"),
+        }
+    except Exception as exc:
+        report["sts_identity"] = {"error": str(exc)}
+
+    bedrock_rt = session.client("bedrock-runtime")
+    test_results: dict[str, Any] = {}
+    for candidate_id in (
+        "amazon.nova-pro-v1:0",
+        "google.gemma-3-12b-it",
+        "us.meta.llama3-3-70b-instruct-v1:0",
+    ):
+        try:
+            resp = bedrock_rt.converse(
+                modelId=candidate_id,
+                messages=[{"role": "user", "content": [{"text": "Reply with exactly: BEDROCK_OK"}]}],
+            )
+            text = resp["output"]["message"]["content"][0].get("text", "")
+            test_results[candidate_id] = {
+                "ok": True,
+                "reply": text[:120],
+                "latency_ms": resp.get("metrics", {}).get("latencyMs"),
+            }
+        except Exception as exc:
+            test_results[candidate_id] = {"ok": False, "error": str(exc)}
+    report["bedrock_live_test"] = test_results
+
+    for svc_name, fn in (
+        ("ecr_access", lambda: session.client("ecr").describe_repositories(maxResults=5)),
+        ("ecs_access", lambda: session.client("ecs").list_clusters(maxResults=5)),
+        ("iam_access", lambda: session.client("iam").list_roles(MaxItems=5)),
+        ("apprunner_access", lambda: session.client("apprunner").list_services(MaxResults=5)),
+    ):
+        try:
+            fn()
+            report[svc_name] = True
+        except Exception as exc:
+            report[svc_name] = f"error: {exc}"
+
+    try:
+        _run_cmd(["docker", "info", "--format", "{{.ServerVersion}}"])
+        report["docker_running"] = True
+    except Exception as exc:
+        report["docker_error"] = str(exc)
+
+    return report
+
+
+def list_live_bedrock_models() -> dict[str, Any]:
+    """Query active foundation models and inference profiles in the configured AWS region."""
+    settings = Settings.from_env()
+    session = _create_boto3_session(settings)
+    bedrock = session.client("bedrock")
+    models = bedrock.list_foundation_models(byInferenceType="ON_DEMAND").get("modelSummaries", [])
+    active_models = [
+        {
+            "modelId": m.get("modelId"),
+            "modelName": m.get("modelName"),
+            "providerName": m.get("providerName"),
+            "status": m.get("modelLifecycle", {}).get("status"),
+        }
+        for m in models
+        if m.get("modelLifecycle", {}).get("status") == "ACTIVE"
+        and "TEXT" in (m.get("outputModalities") or [])
+    ]
+    profiles = []
+    try:
+        for p in bedrock.list_inference_profiles().get("inferenceProfileSummaries", []):
+            profiles.append(
+                {
+                    "id": p.get("inferenceProfileId"),
+                    "name": p.get("inferenceProfileName"),
+                    "status": p.get("status"),
+                }
+            )
+    except Exception as exc:
+        profiles = [{"error": str(exc)}]
+    return {"region": settings.aws_region, "active_models": active_models[:25], "inference_profiles": profiles[:25]}
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Deploy PromptShield to AWS App Runner")
+    parser = argparse.ArgumentParser(description="Deploy PromptShield to AWS ECS or App Runner")
+    parser.add_argument("--target", choices=["ecs", "apprunner"], default="ecs", help="AWS compute target")
+    parser.add_argument("--image-uri", default=None, help="Pre-pushed ECR image URI (used in CI/CD)")
+    parser.add_argument("--skip-build", action="store_true", help="Skip local docker build/push")
     parser.add_argument("--dry-run", action="store_true", help="Print deployment plan without AWS calls")
+    parser.add_argument("--check-only", action="store_true", help="Verify STS, live Bedrock, and Docker readiness")
+    parser.add_argument("--list-models", action="store_true", help="List active Bedrock models & inference profiles")
     parser.add_argument("--mock-cloud", action="store_true", help="Deploy with USE_MOCK_BEDROCK=true")
     args = parser.parse_args()
-    print(json.dumps(deploy(use_mock_in_cloud=args.mock_cloud, dry_run=args.dry_run), indent=2))
+    if args.check_only:
+        print(json.dumps(check_readiness(), indent=2))
+    elif args.list_models:
+        print(json.dumps(list_live_bedrock_models(), indent=2))
+    else:
+        print(
+            json.dumps(
+                deploy(
+                    target=args.target,
+                    explicit_image_uri=args.image_uri,
+                    skip_build=args.skip_build,
+                    use_mock_in_cloud=args.mock_cloud,
+                    dry_run=args.dry_run,
+                ),
+                indent=2,
+            )
+        )

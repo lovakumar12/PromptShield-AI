@@ -82,12 +82,24 @@ def validate_docs_and_script() -> dict[str, Any]:
     return summary
 
 
+def validate_cicd_workflow(
+    path: Path = _ROOT_DIR / ".github" / "workflows" / "ci-cd.yml",
+) -> dict[str, Any]:
+    """Verify GitHub Actions CI/CD workflow YAML syntax and required jobs."""
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    jobs = workflow.get("jobs", {})
+    if "ci-test-and-benchmark" not in jobs or "cd-deploy-aws-ecs" not in jobs:
+        raise AssertionError("CI/CD workflow missing required CI or CD jobs.")
+    return {"jobs": list(jobs.keys())}
+
+
 def run_all_checks() -> dict[str, Any]:
     """Execute all Phase 6 artifact validations."""
     return {
         "dockerfile": validate_dockerfile(),
         "iam_policy": validate_iam_policy(),
         "apprunner": validate_apprunner(),
+        "cicd_workflow": validate_cicd_workflow(),
         "docs_and_script": validate_docs_and_script(),
     }
 

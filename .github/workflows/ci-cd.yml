@@ -1,0 +1,132 @@
+name: PromptShield CI/CD (Test, Benchmark & Deploy to AWS ECS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      use_mock_bedrock:
+        description: "Set true to deploy with offline Mock Bedrock Simulator enabled"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: promptshield-ai
+
+jobs:
+  ci-test-and-benchmark:
+    name: CI - Unit Tests, Security Checks & Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Run full pytest suite (Phases 1-6)
+        run: python -m pytest -v
+
+      - name: Validate deployment artifacts & least-privilege IAM
+        run: python -m deploy.verify_deploy
+
+      - name: Run Red-Team Benchmark (52 Attacks vs 52 Benign)
+        run: python -m backend.benchmark.eval_runner
+
+  cd-deploy-aws-ecs:
+    name: CD - Build Container & Deploy to Amazon ECS Fargate
+    needs: ci-test-and-benchmark
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check AWS secrets availability
+        id: check_secrets
+        env:
+          HAS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+          HAS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" = "true" ] && [ "$HAS_SECRET" = "true" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY secrets not configured; skipping live deploy." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Configure AWS credentials
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Ensure ECR repository exists
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: |
+          aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" --region "$AWS_REGION" >/dev/null 2>&1 \
+            || aws ecr create-repository --repository-name "$ECR_REPOSITORY" --region "$AWS_REGION" >/dev/null
+
+      - name: Login to Amazon ECR
+        if: steps.check_secrets.outputs.ready == 'true'
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image to ECR
+        if: steps.check_secrets.outputs.ready == 'true'
+        id: build-image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          LATEST_URI="${ECR_REGISTRY}/${ECR_REPOSITORY}:latest"
+          docker build -f deploy/Dockerfile -t "$IMAGE_URI" -t "$LATEST_URI" .
+          docker push "$IMAGE_URI"
+          docker push "$LATEST_URI"
+          echo "image_uri=$IMAGE_URI" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python for ECS Fargate deployer
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install deployer dependencies
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: pip install boto3 python-dotenv
+
+      - name: Deploy PromptShield to Amazon ECS Fargate
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          USE_MOCK: ${{ github.event.inputs.use_mock_bedrock || 'true' }}
+        run: |
+          MOCK_FLAG=""
+          if [ "$USE_MOCK" = "true" ]; then
+            MOCK_FLAG="--mock-cloud"
+          fi
+          DEPLOY_OUT="$(python -m deploy.deploy_aws --target ecs --skip-build --image-uri "${{ steps.build-image.outputs.image_uri }}" $MOCK_FLAG)"
+          echo "$DEPLOY_OUT"
+          echo "### PromptShield ECS Fargate Deployment" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          echo "$DEPLOY_OUT" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
