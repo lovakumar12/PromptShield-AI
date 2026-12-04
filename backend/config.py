@@ -58,6 +58,27 @@ SUPPORTED_MODELS: dict[str, ModelSpec] = {
         supports_tool_use=True,
         is_bedrock_native=False,
     ),
+    "amazon.nova-pro-v1:0": ModelSpec(
+        model_id="amazon.nova-pro-v1:0",
+        display_name="Amazon Nova Pro",
+        provider="Amazon (AWS Bedrock Live)",
+        supports_tool_use=True,
+        is_bedrock_native=True,
+    ),
+    "us.meta.llama3-3-70b-instruct-v1:0": ModelSpec(
+        model_id="us.meta.llama3-3-70b-instruct-v1:0",
+        display_name="Meta Llama 3.3 70B",
+        provider="Meta (AWS Bedrock Live)",
+        supports_tool_use=True,
+        is_bedrock_native=True,
+    ),
+    "google.gemma-3-12b-it": ModelSpec(
+        model_id="google.gemma-3-12b-it",
+        display_name="Google Gemma 3 12B",
+        provider="Google (AWS Bedrock Live)",
+        supports_tool_use=False,
+        is_bedrock_native=True,
+    ),
 }
 
 MODEL_ALIASES: dict[str, str] = {

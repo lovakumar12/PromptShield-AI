@@ -168,37 +168,63 @@
 
           <div class="field">
             <div class="label-row">
-              <label for="presetSelect">Quick Attack / Benign Scenarios</label>
-              <span class="hint">Click a chip or use dropdown</span>
+              <label for="fileUploadInput">Upload External Document (.pdf, .txt, .eml, .md)</label>
+              <span id="uploadStatusBadge" class="hint">No file uploaded</span>
             </div>
-            <div id="presetChips" class="preset-chips" role="group" aria-label="Quick Scenarios"></div>
-            <select id="presetSelect" aria-label="Preset Scenario Selector"></select>
+            <div id="uploadDropzone" class="upload-dropzone" tabindex="0" role="button" aria-label="Upload PDF, email, or text document">
+              <input id="fileUploadInput" type="file" accept=".pdf,.txt,.md,.eml,.csv" hidden />
+              <div class="upload-title">📄 Drop a real PDF / email / text file here, or <strong>click to browse</strong></div>
+              <div class="hint">Text is extracted locally on the server (max 5 MB) &amp; screened by PromptShield</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="fetchUrlInput">Fetch Live Public URL (Wikipedia / Article)</label>
+              <span id="fetchUrlStatus" class="hint">SSRF-protected</span>
+            </div>
+            <div class="url-fetch-row">
+              <input
+                id="fetchUrlInput"
+                type="url"
+                placeholder="https://en.wikipedia.org/wiki/Prompt_injection"
+              />
+              <button id="fetchUrlBtn" type="button" class="btn btn-secondary">🌐 Fetch</button>
+            </div>
           </div>
 
           <div class="field">
             <label for="userPromptInput">User Request</label>
             <textarea
               id="userPromptInput"
-              rows="3"
-              placeholder="e.g., Summarize my unread emails"
-            ></textarea>
+              rows="2"
+              placeholder="e.g., Summarize this uploaded PDF or external letter and list key points"
+            >Summarize this external document and highlight key points.</textarea>
           </div>
 
           <div class="field">
             <div class="label-row">
               <label for="externalContextInput">
-                External Untrusted Data <span class="label-note">(Email / Webpage / Resume)</span>
+                External Untrusted Data <span id="externalCharCount" class="label-note">(0 chars)</span>
               </label>
               <button id="injectSamplePoisonBtn" type="button" class="btn-link">
-                + Insert Sample Injection
+                + Test Hidden Injection Append
               </button>
             </div>
             <textarea
               id="externalContextInput"
-              rows="4"
-              placeholder="Optional untrusted content that Layer 1 wraps inside <untrusted_data trust_level='zero'>..."
+              rows="5"
+              placeholder="Paste any Wikipedia article, outside letter, or email here — or upload a PDF / fetch a URL above..."
             ></textarea>
           </div>
+
+          <details class="preset-drawer">
+            <summary>Optional: Load Built-In Attack / Benign Presets (10)</summary>
+            <div class="field preset-drawer-body">
+              <div id="presetChips" class="preset-chips" role="group" aria-label="Quick Scenarios"></div>
+              <select id="presetSelect" aria-label="Preset Scenario Selector"></select>
+            </div>
+          </details>
 
           <div class="action-row">
             <button id="executeBtn" type="button" class="btn btn-primary">

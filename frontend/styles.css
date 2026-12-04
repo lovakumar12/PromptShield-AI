@@ -124,7 +124,8 @@ body {
 
 select,
 textarea,
-input[type="search"] {
+input[type="search"],
+input[type="url"] {
   width: 100%;
   background: #060a12;
   color: var(--text);
@@ -145,6 +146,7 @@ input[type="search"] {
 select:focus,
 textarea:focus,
 input[type="search"]:focus,
+input[type="url"]:focus,
 button:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -492,6 +494,66 @@ button:focus-visible {
   border-color: var(--primary);
   background: rgba(59, 130, 246, 0.16);
   color: #fff;
+}
+
+.upload-dropzone {
+  border: 1.5px dashed var(--border-bright);
+  background: #060b15;
+  border-radius: 10px;
+  padding: 0.85rem 1rem;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.upload-dropzone:hover,
+.upload-dropzone.dragover {
+  border-color: var(--primary);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.upload-title {
+  font-size: 0.85rem;
+  color: #e2e8f0;
+}
+
+.url-fetch-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: stretch;
+}
+
+.url-fetch-row input {
+  flex: 1;
+}
+
+.url-fetch-row .btn {
+  padding: 0.55rem 0.9rem;
+  flex-shrink: 0;
+}
+
+.preset-drawer {
+  margin-bottom: 0.95rem;
+  background: #070b14;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.55rem 0.75rem;
+}
+
+.preset-drawer summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.preset-drawer[open] summary {
+  color: var(--text);
+  margin-bottom: 0.65rem;
+}
+
+.preset-drawer-body {
+  margin-bottom: 0;
 }
 
 .action-row {

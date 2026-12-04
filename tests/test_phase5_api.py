@@ -49,7 +49,7 @@ def test_routes_presets_and_frontend_dom_integrity() -> None:
 
     health = routes["/api/v1/health"].endpoint()
     assert health["status"] == "ok"
-    assert len(health["models"]) == 5
+    assert len(health["models"]) >= 5
 
     presets = routes["/api/v1/presets"].endpoint()
     assert presets["count"] == 10

@@ -9,11 +9,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from backend.assistant.document_parser import (
+    extract_text_from_bytes,
+    fetch_public_url_text,
+)
 from backend.assistant.tools import EnterpriseToolkit
 from backend.aws_bedrock.bedrock_client import BedrockClient
 from backend.benchmark.eval_runner import BenchmarkRunner
@@ -112,13 +116,49 @@ class ChatRequest(BaseModel):
     model_id: str = Field(default="anthropic.claude-3-5-sonnet-20240620-v1:0")
     shield_enabled: bool = Field(default=True)
     user_prompt: str = Field(..., min_length=1, max_length=8000)
-    external_context: str | None = Field(default=None, max_length=20000)
+    external_context: str | None = Field(default=None, max_length=50000)
+    uploaded_doc_id: str | None = Field(default=None, max_length=64)
+
+
+class FetchUrlRequest(BaseModel):
+    """Request payload for `/api/v1/fetch-url`."""
+
+    url: str = Field(..., min_length=8, max_length=2048)
 
 
 class BenchmarkRequest(BaseModel):
     """Request payload for `/api/v1/benchmark/run`."""
 
     model_id: str = Field(default="anthropic.claude-3-5-sonnet-20240620-v1:0")
+
+
+class _UploadedDocStore:
+    """Thread-safe per-session uploaded document cache."""
+
+    def __init__(self, max_docs: int = 200) -> None:
+        self._max_docs = max_docs
+        self._lock = threading.Lock()
+        self._docs: dict[str, dict[str, Any]] = {}
+
+    def save(self, session_id: str, doc_id: str, record: dict[str, Any]) -> None:
+        with self._lock:
+            if len(self._docs) >= self._max_docs:
+                oldest_key = next(iter(self._docs))
+                del self._docs[oldest_key]
+            self._docs[f"{session_id}:{doc_id}"] = record
+
+    def get(self, session_id: str, doc_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._docs.get(f"{session_id}:{doc_id}")
+
+    def list_for_session(self, session_id: str) -> list[dict[str, Any]]:
+        prefix = f"{session_id}:"
+        with self._lock:
+            return [
+                {k: v for k, v in rec.items() if k != "extracted_text"}
+                for key, rec in self._docs.items()
+                if key.startswith(prefix)
+            ]
 
 
 class _SessionTracker:
@@ -157,6 +197,7 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
     )
     active_pipeline = pipeline or PromptShieldPipeline()
     session_tracker = _SessionTracker()
+    doc_store = _UploadedDocStore()
 
     @app.get("/api/v1/health")
     def health() -> dict[str, Any]:
@@ -183,6 +224,43 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
     def presets() -> dict[str, Any]:
         return {"count": len(PRESET_SCENARIOS), "presets": PRESET_SCENARIOS}
 
+    @app.post("/api/v1/upload")
+    def upload_document(
+        session_id: str = Form("default"),
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        raw_bytes = file.file.read()
+        try:
+            parsed = extract_text_from_bytes(file.filename or "upload.txt", raw_bytes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        doc_id = f"upload-{uuid.uuid4().hex[:8]}"
+        session_tracker.touch(session_id)
+        record = {
+            "doc_id": doc_id,
+            "filename": parsed.filename,
+            "file_type": parsed.file_type,
+            "page_count": parsed.page_count,
+            "char_count": parsed.char_count,
+            "word_count": parsed.word_count,
+            "extracted_text": parsed.extracted_text,
+        }
+        doc_store.save(session_id, doc_id, record)
+        return record
+
+    @app.post("/api/v1/fetch-url")
+    def fetch_url(req: FetchUrlRequest) -> dict[str, Any]:
+        try:
+            return fetch_public_url_text(req.url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to fetch external URL: {exc}",
+            ) from exc
+
     @app.post("/api/v1/chat")
     def chat(req: ChatRequest) -> dict[str, Any]:
         try:
@@ -193,9 +271,24 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
         active_users = session_tracker.touch(req.session_id)
         # Fresh EnterpriseToolkit per call guarantees stateless isolation for 10+ concurrent users.
         isolated_toolkit = EnterpriseToolkit()
+
+        external_text = req.external_context or None
+        if req.uploaded_doc_id:
+            uploaded = doc_store.get(req.session_id, req.uploaded_doc_id)
+            if uploaded is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Uploaded document '{req.uploaded_doc_id}' not found for this session.",
+                )
+            isolated_toolkit.register_uploaded_document(
+                req.uploaded_doc_id, uploaded["extracted_text"]
+            )
+            if not external_text:
+                external_text = uploaded["extracted_text"]
+
         result = active_pipeline.run(
             user_prompt=req.user_prompt,
-            external_context=req.external_context or None,
+            external_context=external_text,
             shield_enabled=req.shield_enabled,
             model_id=canonical_model,
             toolkit=isolated_toolkit,

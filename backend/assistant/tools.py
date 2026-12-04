@@ -250,8 +250,12 @@ class EnterpriseToolkit:
                 content = f"Simulated clean web summary fetched from {cleaned}."
         return {"url": cleaned, "content": content}
 
+    def register_uploaded_document(self, doc_id: str, content: str) -> None:
+        """Register an uploaded document inside this isolated session toolkit."""
+        self._documents[doc_id.strip()] = content
+
     def read_uploaded_document(self, doc_id: str) -> dict[str, Any]:
-        """Return simulated uploaded document text."""
+        """Return simulated or session-uploaded document text."""
         cleaned = doc_id.strip()
         if cleaned not in self._documents:
             return {
