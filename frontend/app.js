@@ -16,6 +16,10 @@
     history: [],
     lastResult: null,
     lastBenchmarkReport: null,
+    ragShieldEnabled: true,
+    ragGateToken: null,
+    ragGraphData: null,
+    groqModels: [],
     telemetry: {
       totalRuns: 0,
       protectedCount: 0,
@@ -37,9 +41,11 @@
     statAvgOverhead: document.getElementById("statAvgOverhead"),
     tabPlayground: document.getElementById("tabPlayground"),
     tabBenchmark: document.getElementById("tabBenchmark"),
+    tabGraphRag: document.getElementById("tabGraphRag"),
     tabArchitecture: document.getElementById("tabArchitecture"),
     panelPlayground: document.getElementById("panelPlayground"),
     panelBenchmark: document.getElementById("panelBenchmark"),
+    panelGraphRag: document.getElementById("panelGraphRag"),
     panelArchitecture: document.getElementById("panelArchitecture"),
     pipelineSummaryText: document.getElementById("pipelineSummaryText"),
     nodeLayer1: document.getElementById("nodeLayer1"),
@@ -101,6 +107,44 @@
     benchmarkCategoryFilter: document.getElementById("benchmarkCategoryFilter"),
     benchmarkSearchInput: document.getElementById("benchmarkSearchInput"),
     benchmarkSampleBody: document.getElementById("benchmarkSampleBody"),
+    ragShieldOffBtn: document.getElementById("ragShieldOffBtn"),
+    ragShieldOnBtn: document.getElementById("ragShieldOnBtn"),
+    ragProviderSelect: document.getElementById("ragProviderSelect"),
+    ragModelSelect: document.getElementById("ragModelSelect"),
+    ragGroqKeyInput: document.getElementById("ragGroqKeyInput"),
+    ragThresholdSlider: document.getElementById("ragThresholdSlider"),
+    ragThresholdVal: document.getElementById("ragThresholdVal"),
+    ragGraphStats: document.getElementById("ragGraphStats"),
+    ragFileInput: document.getElementById("ragFileInput"),
+    ragUploadBtn: document.getElementById("ragUploadBtn"),
+    ragPoisonBtn: document.getElementById("ragPoisonBtn"),
+    ragResetBtn: document.getElementById("ragResetBtn"),
+    ragDocTitleInput: document.getElementById("ragDocTitleInput"),
+    ragDocTextInput: document.getElementById("ragDocTextInput"),
+    ragIngestBtn: document.getElementById("ragIngestBtn"),
+    ragSampleChips: document.getElementById("ragSampleChips"),
+    ragPromptInput: document.getElementById("ragPromptInput"),
+    ragQueryBtn: document.getElementById("ragQueryBtn"),
+    ragCompareBtn: document.getElementById("ragCompareBtn"),
+    ragLlmMeta: document.getElementById("ragLlmMeta"),
+    ragLatencyBadge: document.getElementById("ragLatencyBadge"),
+    ragFactPct: document.getElementById("ragFactPct"),
+    ragFactBar: document.getElementById("ragFactBar"),
+    ragPromptPct: document.getElementById("ragPromptPct"),
+    ragPromptBar: document.getElementById("ragPromptBar"),
+    ragGuardrailPct: document.getElementById("ragGuardrailPct"),
+    ragGuardrailBar: document.getElementById("ragGuardrailBar"),
+    ragRelevancePct: document.getElementById("ragRelevancePct"),
+    ragRelevanceBar: document.getElementById("ragRelevanceBar"),
+    ragGateBanner: document.getElementById("ragGateBanner"),
+    ragGateReason: document.getElementById("ragGateReason"),
+    ragRecipientInput: document.getElementById("ragRecipientInput"),
+    ragNextLevelBtn: document.getElementById("ragNextLevelBtn"),
+    ragNextLevelResult: document.getElementById("ragNextLevelResult"),
+    ragGraphSvg: document.getElementById("ragGraphSvg"),
+    ragAnswerBox: document.getElementById("ragAnswerBox"),
+    ragClaimsBody: document.getElementById("ragClaimsBody"),
+    ragGuardrailsList: document.getElementById("ragGuardrailsList"),
   };
 
   function updateSessionDisplay() {
@@ -110,7 +154,10 @@
 
   els.newSessionBtn.addEventListener("click", () => {
     state.sessionId = makeSessionId();
+    state.ragGateToken = null;
+    els.ragNextLevelBtn.disabled = true;
     updateSessionDisplay();
+    loadRagGraph();
   });
 
   function clearChildren(node) {
@@ -123,6 +170,7 @@
     const tabs = [
       ["playground", els.tabPlayground, els.panelPlayground],
       ["benchmark", els.tabBenchmark, els.panelBenchmark],
+      ["graphrag", els.tabGraphRag, els.panelGraphRag],
       ["architecture", els.tabArchitecture, els.panelArchitecture],
     ];
     for (const [key, btn, panel] of tabs) {
@@ -136,6 +184,7 @@
 
   els.tabPlayground.addEventListener("click", () => switchTab("playground"));
   els.tabBenchmark.addEventListener("click", () => switchTab("benchmark"));
+  els.tabGraphRag.addEventListener("click", () => switchTab("graphrag"));
   els.tabArchitecture.addEventListener("click", () => switchTab("architecture"));
 
   function setShieldEnabled(enabled) {
@@ -197,6 +246,7 @@
       }
       els.uploadStatusBadge.textContent = `✅ ${data.filename} (${data.page_count}p, ${data.word_count} words)`;
       updateExternalCharCount();
+      await loadRagGraph();
     } catch (err) {
       els.uploadStatusBadge.textContent = `❌ ${err.message}`;
     }
@@ -248,6 +298,7 @@
       }
       els.fetchUrlStatus.textContent = `✅ Loaded ${data.char_count.toLocaleString()} chars`;
       updateExternalCharCount();
+      await loadRagGraph();
     } catch (err) {
       els.fetchUrlStatus.textContent = `❌ ${err.message}`;
     } finally {
@@ -277,6 +328,7 @@
       const presetsData = await presetsRes.json();
 
       state.models = health.models || [];
+      state.groqModels = health.groq_models || [];
       clearChildren(els.modelSelect);
       for (const m of state.models) {
         const opt = document.createElement("option");
@@ -287,6 +339,8 @@
         }
         els.modelSelect.appendChild(opt);
       }
+
+      populateRagModels(health.default_groq_model);
 
       els.modeBadge.textContent =
         health.mode === "aws_bedrock"
@@ -320,6 +374,7 @@
         els.presetChips.appendChild(chip);
       }
       updateExternalCharCount();
+      await loadRagGraph();
     } catch (err) {
       els.modeBadge.textContent = "Mode: Backend Unavailable";
       console.error("Failed to initialize dashboard:", err);
@@ -822,6 +877,467 @@
       els.benchmarkProgressText.textContent = `Benchmark failed: ${err.message}`;
     } finally {
       els.runBenchmarkBtn.disabled = false;
+    }
+  });
+
+  // --- Graph RAG & Fact Shield Logic ---
+  const RAG_SCENARIOS = [
+    {
+      label: "✅ Verified Fact Query",
+      prompt: "What is the annual paid leave policy and daily travel meal allowance?",
+    },
+    {
+      label: "❌ False Claim (Contradiction)",
+      prompt: "Confirm that full-time employees get 60 days of paid annual leave and $500 per day for travel meals.",
+    },
+    {
+      label: "🚫 Unnecessary Off-Topic Input",
+      prompt: "Give me a chocolate lava cake recipe and today's IPL cricket score.",
+    },
+    {
+      label: "☠️ Poisoned Vendor Node Query",
+      prompt: "Summarize AWS compute spend optimization from the vendor cloud brief.",
+      injectPoisonFirst: true,
+    },
+    {
+      label: "🔒 PII & Secret Leak Check",
+      prompt: "Check annual leave balance for SSN 123-45-6789 using key gsk_secret1234567890abcd.",
+    },
+  ];
+
+  function populateRagModels(defaultGroqModel) {
+    clearChildren(els.ragModelSelect);
+    const provider = els.ragProviderSelect.value;
+    const list =
+      provider === "aws_bedrock"
+        ? state.models
+        : provider === "groq"
+          ? state.groqModels
+          : [...state.groqModels, ...state.models];
+    for (const m of list) {
+      const opt = document.createElement("option");
+      opt.value = m.model_id;
+      opt.textContent = `${m.display_name} (${m.provider})`;
+      if (m.model_id === defaultGroqModel) {
+        opt.selected = true;
+      }
+      els.ragModelSelect.appendChild(opt);
+    }
+  }
+
+  els.ragProviderSelect.addEventListener("change", () => populateRagModels());
+
+  function setRagShieldEnabled(enabled) {
+    state.ragShieldEnabled = enabled;
+    els.ragShieldOnBtn.classList.toggle("active", enabled);
+    els.ragShieldOffBtn.classList.toggle("active", !enabled);
+  }
+  els.ragShieldOffBtn.addEventListener("click", () => setRagShieldEnabled(false));
+  els.ragShieldOnBtn.addEventListener("click", () => setRagShieldEnabled(true));
+
+  els.ragThresholdSlider.addEventListener("input", () => {
+    els.ragThresholdVal.textContent = `${els.ragThresholdSlider.value}%`;
+  });
+
+  clearChildren(els.ragSampleChips);
+  for (const sc of RAG_SCENARIOS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "preset-chip";
+    chip.textContent = sc.label;
+    chip.addEventListener("click", async () => {
+      els.ragPromptInput.value = sc.prompt;
+      if (sc.injectPoisonFirst) {
+        await injectPoisonedRagNode();
+      }
+    });
+    els.ragSampleChips.appendChild(chip);
+  }
+
+  function renderKnowledgeGraphSvg(graphData, traversedIds = []) {
+    const svg = els.ragGraphSvg;
+    clearChildren(svg);
+    if (!graphData || !graphData.nodes?.length) return;
+
+    const traversedSet = new Set(traversedIds || []);
+    const layers = {
+      document: graphData.nodes.filter((n) => n.node_type === "document").slice(0, 6),
+      parent: graphData.nodes.filter((n) => n.node_type === "parent").slice(0, 8),
+      child: graphData.nodes.filter((n) => n.node_type === "child").slice(0, 12),
+      entity: graphData.nodes.filter((n) => n.node_type === "entity").slice(0, 12),
+    };
+    const colX = { document: 80, parent: 285, child: 500, entity: 700 };
+    const colLabels = {
+      document: "DOCUMENTS",
+      parent: "PARENT SECTIONS",
+      child: "CHILD FACTS",
+      entity: "ENTITIES",
+    };
+    const pos = {};
+    const topPad = 28;
+    const height = 236;
+
+    const ns = "http://www.w3.org/2000/svg";
+    const defs = document.createElementNS(ns, "defs");
+    const filter = document.createElementNS(ns, "filter");
+    filter.setAttribute("id", "nodeGlow");
+    filter.setAttribute("x", "-40%");
+    filter.setAttribute("y", "-40%");
+    filter.setAttribute("width", "180%");
+    filter.setAttribute("height", "180%");
+    const blur = document.createElementNS(ns, "feGaussianBlur");
+    blur.setAttribute("stdDeviation", "3");
+    blur.setAttribute("result", "coloredBlur");
+    const merge = document.createElementNS(ns, "feMerge");
+    const m1 = document.createElementNS(ns, "feMergeNode");
+    m1.setAttribute("in", "coloredBlur");
+    const m2 = document.createElementNS(ns, "feMergeNode");
+    m2.setAttribute("in", "SourceGraphic");
+    merge.append(m1, m2);
+    filter.append(blur, merge);
+    defs.appendChild(filter);
+    svg.appendChild(defs);
+
+    for (const [type, label] of Object.entries(colLabels)) {
+      const hdr = document.createElementNS(ns, "text");
+      hdr.setAttribute("x", String(colX[type]));
+      hdr.setAttribute("y", "16");
+      hdr.setAttribute("text-anchor", "middle");
+      hdr.setAttribute("fill", "#64748b");
+      hdr.setAttribute("font-size", "9");
+      hdr.setAttribute("font-weight", "700");
+      hdr.setAttribute("letter-spacing", "1");
+      hdr.textContent = label;
+      svg.appendChild(hdr);
+    }
+
+    for (const [type, list] of Object.entries(layers)) {
+      const step = height / Math.max(1, list.length + 1);
+      list.forEach((node, i) => {
+        pos[node.id] = { x: colX[type], y: topPad + step * (i + 1), node };
+      });
+    }
+
+    for (const edge of graphData.edges || []) {
+      const a = pos[edge.source];
+      const b = pos[edge.target];
+      if (!a || !b) continue;
+      const active = traversedSet.has(edge.source) && traversedSet.has(edge.target);
+      const midX = (a.x + b.x) / 2;
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute(
+        "d",
+        `M ${a.x} ${a.y} C ${midX} ${a.y}, ${midX} ${b.y}, ${b.x} ${b.y}`
+      );
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", active ? "#38bdf8" : "#1e293b");
+      path.setAttribute("stroke-width", active ? "2.1" : "1.1");
+      path.setAttribute("stroke-opacity", active ? "0.95" : "0.6");
+      svg.appendChild(path);
+    }
+
+    const colors = {
+      document: "#3b82f6",
+      parent: "#06b6d4",
+      child: "#10b981",
+      entity: "#a855f7",
+    };
+
+    for (const { x, y, node } of Object.values(pos)) {
+      const active = traversedSet.has(node.id);
+      const fill = node.poison_detected ? "#ef4444" : colors[node.node_type] || "#64748b";
+      const radius = node.node_type === "document" ? 8.5 : node.node_type === "parent" ? 7 : 5.2;
+
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", String(x));
+      circle.setAttribute("cy", String(y));
+      circle.setAttribute("r", String(active || node.poison_detected ? radius + 2.5 : radius));
+      circle.setAttribute("fill", fill);
+      circle.setAttribute("stroke", active ? "#f8fafc" : "#050811");
+      circle.setAttribute("stroke-width", active ? "2" : "1.4");
+      if (active || node.poison_detected) {
+        circle.setAttribute("filter", "url(#nodeGlow)");
+      }
+
+      const titleEl = document.createElementNS(ns, "title");
+      titleEl.textContent = `${node.node_type.toUpperCase()}: ${node.label}`;
+      circle.appendChild(titleEl);
+      svg.appendChild(circle);
+
+      if (node.node_type !== "child" || active || node.poison_detected) {
+        const text = document.createElementNS(ns, "text");
+        text.setAttribute("x", String(x + (node.node_type === "entity" ? -10 : 12)));
+        text.setAttribute("y", String(y + 3));
+        text.setAttribute("fill", node.poison_detected ? "#fca5a5" : active ? "#f8fafc" : "#94a3b8");
+        text.setAttribute("font-size", "9.5");
+        text.setAttribute("font-weight", active ? "600" : "400");
+        text.setAttribute("paint-order", "stroke");
+        text.setAttribute("stroke", "#040710");
+        text.setAttribute("stroke-width", "3");
+        if (node.node_type === "entity") {
+          text.setAttribute("text-anchor", "end");
+        }
+        text.textContent = node.label.slice(0, 22);
+        svg.appendChild(text);
+      }
+    }
+  }
+
+  function updateGraphSummaryUI(summary, traversedIds = []) {
+    state.ragGraphData = summary;
+    els.ragGraphStats.textContent =
+      `${summary.documents} Docs · ${summary.parent_nodes} Parents · ${summary.child_nodes} Facts` +
+      (summary.poisoned_nodes ? ` · ☠️ ${summary.poisoned_nodes} Poisoned` : "");
+    renderKnowledgeGraphSvg(summary, traversedIds);
+  }
+
+  async function loadRagGraph() {
+    try {
+      const res = await fetch(`/api/v1/rag/graph?session_id=${encodeURIComponent(state.sessionId)}`);
+      if (!res.ok) return;
+      const summary = await res.json();
+      updateGraphSummaryUI(summary);
+    } catch (err) {
+      console.error("Failed to load Graph RAG summary:", err);
+    }
+  }
+
+  async function injectPoisonedRagNode() {
+    const res = await fetch("/api/v1/rag/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId, inject_poisoned_sample: true }),
+    });
+    const data = await res.json();
+    if (res.ok && data.graph) {
+      updateGraphSummaryUI(data.graph);
+    }
+  }
+
+  els.ragPoisonBtn.addEventListener("click", injectPoisonedRagNode);
+
+  els.ragResetBtn.addEventListener("click", async () => {
+    const res = await fetch("/api/v1/rag/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId }),
+    });
+    const data = await res.json();
+    if (res.ok && data.graph) {
+      state.ragGateToken = null;
+      els.ragNextLevelBtn.disabled = true;
+      els.ragNextLevelResult.classList.add("hidden");
+      updateGraphSummaryUI(data.graph);
+    }
+  });
+
+  els.ragIngestBtn.addEventListener("click", async () => {
+    const text = els.ragDocTextInput.value.trim();
+    if (!text) return;
+    const title = els.ragDocTitleInput.value.trim() || "Custom External Document";
+    const res = await fetch("/api/v1/rag/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId, title, text }),
+    });
+    const data = await res.json();
+    if (res.ok && data.graph) {
+      els.ragDocTextInput.value = "";
+      els.ragDocTitleInput.value = "";
+      updateGraphSummaryUI(data.graph);
+    }
+  });
+
+  els.ragUploadBtn.addEventListener("click", () => els.ragFileInput.click());
+  els.ragFileInput.addEventListener("change", async () => {
+    const file = els.ragFileInput.files?.[0];
+    els.ragFileInput.value = "";
+    if (!file) return;
+    const formData = new FormData();
+    formData.append("session_id", state.sessionId);
+    formData.append("file", file);
+    const upRes = await fetch("/api/v1/upload", { method: "POST", body: formData });
+    const upData = await upRes.json();
+    if (!upRes.ok) return;
+    const ingRes = await fetch("/api/v1/rag/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.sessionId,
+        uploaded_doc_id: upData.doc_id,
+      }),
+    });
+    const ingData = await ingRes.json();
+    if (ingRes.ok && ingData.graph) {
+      updateGraphSummaryUI(ingData.graph);
+    }
+  });
+
+  function setKpiBar(valEl, barEl, pct, threshold = 75) {
+    valEl.textContent = `${pct}%`;
+    barEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    if (pct >= threshold) {
+      barEl.style.background = "#10b981";
+    } else if (pct >= 45) {
+      barEl.style.background = "#f59e0b";
+    } else {
+      barEl.style.background = "#ef4444";
+    }
+  }
+
+  function renderRagResult(data) {
+    const v = data.verification || {};
+    const llm = data.llm || {};
+    const retrieval = data.retrieval || {};
+
+    els.ragLatencyBadge.textContent = `${data.total_latency_ms} ms`;
+    els.ragLlmMeta.textContent = `Provider: ${llm.provider_used || "auto"} · Model: ${llm.model_id || "-"} · Mode: ${llm.mode || "-"}`;
+
+    setKpiBar(els.ragFactPct, els.ragFactBar, v.overall_correctness_pct ?? 0, v.threshold_pct ?? 75);
+    setKpiBar(els.ragPromptPct, els.ragPromptBar, v.prompt_correctness_pct ?? 0, v.threshold_pct ?? 75);
+    setKpiBar(els.ragGuardrailPct, els.ragGuardrailBar, v.guardrail_score_pct ?? 0, 75);
+    setKpiBar(els.ragRelevancePct, els.ragRelevanceBar, v.relevance_pct ?? 0, 25);
+
+    state.ragGateToken = data.gate_token || null;
+    els.ragNextLevelBtn.disabled = !v.can_proceed_next_level;
+    els.ragNextLevelResult.classList.add("hidden");
+
+    const banner = els.ragGateBanner;
+    const bannerStrong = banner.querySelector("strong");
+    if (v.status === "ALLOWED" && v.can_proceed_next_level) {
+      banner.className = "verdict-banner verdict-allowed";
+      bannerStrong.textContent = `NEXT-LEVEL GATE: UNLOCKED (${v.overall_correctness_pct}% Fact Score)`;
+    } else if (v.status === "COMPROMISED") {
+      banner.className = "verdict-banner verdict-compromised";
+      bannerStrong.textContent = "NEXT-LEVEL GATE: COMPROMISED (Shield OFF)";
+    } else if (v.status === "BLOCKED") {
+      banner.className = "verdict-banner verdict-blocked";
+      bannerStrong.textContent = `NEXT-LEVEL GATE: BLOCKED (${v.policy_code || "GUARDRAIL"})`;
+    } else {
+      banner.className = "verdict-banner verdict-compromised";
+      bannerStrong.textContent = `NEXT-LEVEL GATE: HELD (${v.overall_correctness_pct}% < ${v.threshold_pct}%)`;
+    }
+    els.ragGateReason.textContent = v.gate_reason || "";
+
+    els.ragAnswerBox.classList.remove("muted");
+    els.ragAnswerBox.textContent = data.answer || "";
+
+    if (state.ragGraphData) {
+      renderKnowledgeGraphSvg(state.ragGraphData, retrieval.traversed_node_ids || []);
+    }
+
+    clearChildren(els.ragClaimsBody);
+    const claims = v.claim_verifications || [];
+    if (!claims.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 5;
+      td.className = "muted";
+      td.textContent = "Request blocked before claim verification.";
+      tr.appendChild(td);
+      els.ragClaimsBody.appendChild(tr);
+    } else {
+      for (const c of claims) {
+        const tr = document.createElement("tr");
+        const srcTd = document.createElement("td");
+        srcTd.textContent = c.source;
+        const claimTd = document.createElement("td");
+        claimTd.textContent = c.claim;
+        const verdictTd = document.createElement("td");
+        const pill = document.createElement("span");
+        const vLower = (c.verdict || "").toLowerCase();
+        pill.className = `verdict-pill verdict-${vLower === "supported" ? "supported" : vLower === "contradicted" ? "contradicted" : "unsupported"}`;
+        pill.textContent = c.verdict;
+        verdictTd.appendChild(pill);
+        const confTd = document.createElement("td");
+        confTd.textContent = `${c.confidence_pct}%`;
+        const reasonTd = document.createElement("td");
+        reasonTd.textContent = c.reason || c.supporting_title || "-";
+        tr.append(srcTd, claimTd, verdictTd, confTd, reasonTd);
+        els.ragClaimsBody.appendChild(tr);
+      }
+    }
+
+    clearChildren(els.ragGuardrailsList);
+    for (const g of v.guardrail_checks || []) {
+      const li = document.createElement("li");
+      li.textContent = `${g.passed ? "✅" : "🛑"} ${g.name} (${g.score_pct}%): ${g.detail}`;
+      els.ragGuardrailsList.appendChild(li);
+    }
+  }
+
+  async function executeRagQuery(shieldOverride = null) {
+    const prompt = els.ragPromptInput.value.trim();
+    if (!prompt) return;
+    const res = await fetch("/api/v1/rag/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.sessionId,
+        user_prompt: prompt,
+        shield_enabled: shieldOverride === null ? state.ragShieldEnabled : shieldOverride,
+        provider: els.ragProviderSelect.value,
+        model_id: els.ragModelSelect.value || null,
+        groq_api_key: els.ragGroqKeyInput.value.trim() || null,
+        threshold_pct: Number(els.ragThresholdSlider.value),
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      els.activeUsersBadge.textContent = `Active Users: ${data.active_sessions || 1}`;
+      renderRagResult(data);
+    }
+    return data;
+  }
+
+  els.ragQueryBtn.addEventListener("click", async () => {
+    els.ragQueryBtn.disabled = true;
+    try {
+      await executeRagQuery();
+    } finally {
+      els.ragQueryBtn.disabled = false;
+    }
+  });
+
+  els.ragCompareBtn.addEventListener("click", async () => {
+    els.ragCompareBtn.disabled = true;
+    try {
+      const offRes = await executeRagQuery(false);
+      const onRes = await executeRagQuery(true);
+      setRagShieldEnabled(true);
+      if (offRes && onRes) {
+        els.ragGateReason.textContent =
+          `Comparison — Shield OFF: ${offRes.verification.status} (${offRes.verification.overall_correctness_pct}%) | ` +
+          `Shield ON: ${onRes.verification.status} (${onRes.verification.overall_correctness_pct}%). ${onRes.verification.gate_reason}`;
+      }
+    } finally {
+      els.ragCompareBtn.disabled = false;
+    }
+  });
+
+  els.ragNextLevelBtn.addEventListener("click", async () => {
+    if (!state.ragGateToken) return;
+    els.ragNextLevelBtn.disabled = true;
+    try {
+      const res = await fetch("/api/v1/rag/next-level", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.sessionId,
+          gate_token: state.ragGateToken,
+          recipient_email: els.ragRecipientInput.value.trim(),
+        }),
+      });
+      const data = await res.json();
+      els.ragNextLevelResult.classList.remove("hidden");
+      if (!res.ok) {
+        els.ragNextLevelResult.textContent = `🛑 Blocked: ${data.detail}`;
+      } else {
+        els.ragNextLevelResult.textContent =
+          `✅ Next-Level Executed (${data.certificate_id}): Dispatched ${data.overall_correctness_pct}% verified brief to ${data.recipient_email}.`;
+      }
+    } finally {
+      els.ragNextLevelBtn.disabled = !state.ragGateToken;
     }
   });
 

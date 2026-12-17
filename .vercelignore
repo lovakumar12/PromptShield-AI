@@ -1,0 +1,12 @@
+.git/
+.github/
+.pytest_cache/
+**/__pycache__/
+*.pyc
+*.png
+tests/
+docs/
+deploy/
+ROADMAP.md
+start_local.bat
+.env

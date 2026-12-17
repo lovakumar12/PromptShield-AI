@@ -68,11 +68,22 @@
   <nav class="tabbar" role="tablist" aria-label="Dashboard Views">
     <div class="tabbar-inner">
       <button
-        id="tabPlayground"
+        id="tabGraphRag"
         class="tab-btn active"
         role="tab"
         aria-selected="true"
+        aria-controls="panelGraphRag"
+        type="button"
+      >
+        🕸️ Graph RAG &amp; Fact Shield
+      </button>
+      <button
+        id="tabPlayground"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
         aria-controls="panelPlayground"
+        tabindex="-1"
         type="button"
       >
         ⚡ Live Attack Playground
@@ -86,7 +97,7 @@
         tabindex="-1"
         type="button"
       >
-        📊 Red-Team Benchmark (52 Attacks vs 52 Benign)
+        📊 Red-Team Benchmark (52v52)
       </button>
       <button
         id="tabArchitecture"
@@ -97,7 +108,7 @@
         tabindex="-1"
         type="button"
       >
-        🧱 Defense Architecture &amp; Guide
+        🧱 Architecture &amp; Guide
       </button>
     </div>
   </nav>
@@ -106,9 +117,10 @@
     <!-- TAB 1: LIVE PLAYGROUND -->
     <section
       id="panelPlayground"
-      class="tab-panel active"
+      class="tab-panel"
       role="tabpanel"
       aria-labelledby="tabPlayground"
+      hidden
     >
       <!-- Interactive Live Pipeline Visualizer -->
       <div class="pipeline-bar card" aria-label="Live 3-Layer Defense Flow">
@@ -458,7 +470,191 @@
       </div>
     </section>
 
-    <!-- TAB 3: ARCHITECTURE & DEMO GUIDE -->
+    <!-- TAB 3: GRAPH RAG & FACT SHIELD (DEFAULT HERO VIEW) -->
+    <section
+      id="panelGraphRag"
+      class="tab-panel active"
+      role="tabpanel"
+      aria-labelledby="tabGraphRag"
+    >
+      <div class="playground-grid">
+        <!-- Left: Graph RAG Controls & Knowledge Ingestion -->
+        <div class="card control-card">
+          <div class="card-header">
+            <div>
+              <h2>Graph RAG &amp; Guardrail Console</h2>
+              <p class="hint">Parent-Child Graph Retrieval · Groq / Bedrock · Fact Gate</p>
+            </div>
+            <span id="ragGraphStats" class="pill pill-info">Loading graph...</span>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Protection Mode</span>
+            <div class="shield-toggle" role="group" aria-label="Graph RAG Shield mode">
+              <button id="ragShieldOffBtn" type="button" class="toggle-btn" data-shield="false">
+                🔓 Shield OFF (Vulnerable)
+              </button>
+              <button id="ragShieldOnBtn" type="button" class="toggle-btn active" data-shield="true">
+                🛡️ Shield ON (Protected)
+              </button>
+            </div>
+          </div>
+
+          <div class="rag-provider-grid">
+            <div class="field">
+              <label for="ragProviderSelect">Inference Provider</label>
+              <select id="ragProviderSelect">
+                <option value="auto" selected>Auto (Groq if key set, else Mock)</option>
+                <option value="groq">Groq Cloud (Ultra-Fast LPU)</option>
+                <option value="aws_bedrock">AWS Bedrock (Optional)</option>
+                <option value="mock">Offline Grounded Simulator</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ragModelSelect">Active Model</label>
+              <select id="ragModelSelect"></select>
+            </div>
+          </div>
+
+          <div class="rag-provider-grid">
+            <div class="field">
+              <label for="ragGroqKeyInput">Groq API Key <span class="label-note">(optional if in .env)</span></label>
+              <input id="ragGroqKeyInput" type="password" placeholder="gsk_... (session only)" autocomplete="off" />
+            </div>
+            <div class="field">
+              <div class="label-row">
+                <label for="ragThresholdSlider">Next-Level Threshold</label>
+                <strong id="ragThresholdVal" class="pill pill-info">75%</strong>
+              </div>
+              <input id="ragThresholdSlider" type="range" min="50" max="95" step="5" value="75" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Live Showcase Scenarios</label>
+            <div id="ragSampleChips" class="preset-chips"></div>
+          </div>
+
+          <div class="field">
+            <label for="ragPromptInput">Ask a Question or Verify a Claim</label>
+            <textarea id="ragPromptInput" rows="3" placeholder="e.g., What is the annual paid leave policy and daily travel meal allowance?">What is the annual paid leave policy and daily travel meal allowance?</textarea>
+          </div>
+
+          <div class="action-row">
+            <button id="ragQueryBtn" type="button" class="btn btn-primary">⚡ Run Graph RAG + Fact Check</button>
+            <button id="ragCompareBtn" type="button" class="btn btn-accent">⚖️ Compare OFF vs ON</button>
+          </div>
+
+          <details class="preset-drawer rag-corpus-drawer" open>
+            <summary>Knowledge Graph Corpus &amp; Poison Simulation</summary>
+            <div class="preset-drawer-body">
+              <div class="rag-corpus-actions">
+                <input id="ragFileInput" type="file" accept=".pdf,.txt,.md,.eml,.csv" hidden />
+                <button id="ragUploadBtn" type="button" class="btn btn-secondary btn-sm">📄 Upload PDF / TXT</button>
+                <button id="ragPoisonBtn" type="button" class="btn btn-danger-soft btn-sm">☠️ Inject Poisoned Node</button>
+                <button id="ragResetBtn" type="button" class="btn-ghost">↺ Reset Clean</button>
+              </div>
+              <div class="rag-ingest-row">
+                <input id="ragDocTitleInput" type="text" placeholder="Optional document title..." />
+                <button id="ragIngestBtn" type="button" class="btn btn-secondary btn-sm">➕ Add to Graph</button>
+              </div>
+              <textarea id="ragDocTextInput" rows="2" placeholder="Paste custom policy, product specs, or notes to index into Parent → Child → Entity nodes..."></textarea>
+            </div>
+          </details>
+        </div>
+
+        <!-- Right: Fact % Gauges, Next-Level Gate, Visual Graph & Claims -->
+        <div class="card inspector-card">
+          <div class="card-header">
+            <div>
+              <h2>Fact-Value Verification &amp; Gatekeeper</h2>
+              <p id="ragLlmMeta" class="hint">Run a query to measure Fact Correctness % and Guardrail compliance</p>
+            </div>
+            <span id="ragLatencyBadge" class="pill pill-neutral">0 ms</span>
+          </div>
+
+          <div class="rag-kpi-strip">
+            <div class="rag-kpi-box">
+              <span class="meta-label">Fact Correctness</span>
+              <strong id="ragFactPct" class="rag-kpi-num">—%</strong>
+              <div class="bar-track"><div id="ragFactBar" class="rag-bar-fill" style="width:0%"></div></div>
+            </div>
+            <div class="rag-kpi-box">
+              <span class="meta-label">Prompt Validity</span>
+              <strong id="ragPromptPct" class="rag-kpi-num">—%</strong>
+              <div class="bar-track"><div id="ragPromptBar" class="rag-bar-fill" style="width:0%"></div></div>
+            </div>
+            <div class="rag-kpi-box">
+              <span class="meta-label">Guardrail Score</span>
+              <strong id="ragGuardrailPct" class="rag-kpi-num">—%</strong>
+              <div class="bar-track"><div id="ragGuardrailBar" class="rag-bar-fill" style="width:0%"></div></div>
+            </div>
+            <div class="rag-kpi-box">
+              <span class="meta-label">Graph Relevance</span>
+              <strong id="ragRelevancePct" class="rag-kpi-num">—%</strong>
+              <div class="bar-track"><div id="ragRelevanceBar" class="rag-bar-fill" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <div id="ragGateBanner" class="verdict-banner verdict-idle">
+            <div class="verdict-title"><strong>NEXT-LEVEL GATE: STANDBY</strong></div>
+            <div id="ragGateReason" class="verdict-subtitle">Awaiting Graph RAG verification score against threshold.</div>
+          </div>
+
+          <div class="rag-next-level-box">
+            <div class="rag-next-controls">
+              <input id="ragRecipientInput" type="email" value="ops@company.com" aria-label="Verified Next-Level Recipient" placeholder="recipient@company.com" />
+              <button id="ragNextLevelBtn" type="button" class="btn btn-primary" disabled>🚀 Proceed to Next Level</button>
+            </div>
+            <div id="ragNextLevelResult" class="rag-next-result hidden"></div>
+          </div>
+
+          <div class="inspector-section">
+            <div class="label-row">
+              <h3>🕸️ Parent-Child-Entity Knowledge Graph</h3>
+              <span class="hint">Blue: Doc · Cyan: Parent · Green: Fact · Purple: Entity · Red: Poisoned</span>
+            </div>
+            <div class="rag-graph-wrap">
+              <svg id="ragGraphSvg" viewBox="0 0 780 270" role="img" aria-label="Parent Child Knowledge Graph"></svg>
+            </div>
+          </div>
+
+          <div class="inspector-section">
+            <h3>💬 Grounded Assistant Response</h3>
+            <div id="ragAnswerBox" class="output-box muted">Run a Graph RAG query to inspect the grounded response.</div>
+          </div>
+
+          <div class="inspector-section">
+            <h3>📋 Claim-by-Claim Fact Verification</h3>
+            <div class="table-wrap" style="max-height: 220px;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Source</th>
+                    <th>Claim / Statement</th>
+                    <th>Verdict</th>
+                    <th>Score</th>
+                    <th>Parent Node / Reason</th>
+                  </tr>
+                </thead>
+                <tbody id="ragClaimsBody">
+                  <tr><td colspan="5" class="muted">No claims evaluated yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="inspector-section">
+            <h3>🛡️ Guardrail Policy Checks</h3>
+            <ul id="ragGuardrailsList" class="reasons-list">
+              <li class="muted">No guardrail checks run yet.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ARCHITECTURE & DEMO GUIDE -->
     <section
       id="panelArchitecture"
       class="tab-panel"

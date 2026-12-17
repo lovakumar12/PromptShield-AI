@@ -21,8 +21,9 @@ from backend.assistant.document_parser import (
 from backend.assistant.tools import EnterpriseToolkit
 from backend.aws_bedrock.bedrock_client import BedrockClient
 from backend.benchmark.eval_runner import BenchmarkRunner
-from backend.config import SUPPORTED_MODELS, Settings, resolve_model_id
+from backend.config import GROQ_MODELS, SUPPORTED_MODELS, Settings, resolve_model_id
 from backend.defenses.pipeline import PromptShieldPipeline
+from backend.rag.service import GraphRAGShieldService
 
 _ROOT_DIR = Path(__file__).resolve().parent.parent
 _FRONTEND_DIR = _ROOT_DIR / "frontend"
@@ -132,6 +133,43 @@ class BenchmarkRequest(BaseModel):
     model_id: str = Field(default="anthropic.claude-3-5-sonnet-20240620-v1:0")
 
 
+class RagQueryRequest(BaseModel):
+    """Request payload for `/api/v1/rag/query`."""
+
+    session_id: str = Field(default="default")
+    user_prompt: str = Field(..., min_length=1, max_length=8000)
+    shield_enabled: bool = Field(default=True)
+    provider: str = Field(default="auto")
+    model_id: str | None = Field(default=None)
+    groq_api_key: str | None = Field(default=None, max_length=256)
+    threshold_pct: float = Field(default=75.0, ge=0.0, le=100.0)
+
+
+class RagIngestRequest(BaseModel):
+    """Request payload for `/api/v1/rag/ingest`."""
+
+    session_id: str = Field(default="default")
+    title: str = Field(default="Custom External Document", max_length=200)
+    text: str | None = Field(default=None, max_length=50000)
+    uploaded_doc_id: str | None = Field(default=None, max_length=64)
+    inject_poisoned_sample: bool = Field(default=False)
+
+
+class RagResetRequest(BaseModel):
+    """Request payload for `/api/v1/rag/reset`."""
+
+    session_id: str = Field(default="default")
+
+
+class RagNextLevelRequest(BaseModel):
+    """Request payload for `/api/v1/rag/next-level`."""
+
+    session_id: str = Field(default="default")
+    gate_token: str = Field(..., min_length=4, max_length=64)
+    action_type: str = Field(default="dispatch_verified_brief", max_length=64)
+    recipient_email: str = Field(default="ops@company.com", max_length=160)
+
+
 class _UploadedDocStore:
     """Thread-safe per-session uploaded document cache."""
 
@@ -196,6 +234,7 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
         description="3-Tier Indirect Prompt Injection Defense Gateway for Amazon Bedrock.",
     )
     active_pipeline = pipeline or PromptShieldPipeline()
+    rag_service = GraphRAGShieldService()
     session_tracker = _SessionTracker()
     doc_store = _UploadedDocStore()
 
@@ -207,6 +246,8 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
             "mode": "mock" if cfg.should_use_mock() else "aws_bedrock",
             "aws_region": cfg.aws_region,
             "default_model_id": cfg.default_model_id,
+            "groq_configured": cfg.has_groq_api_key(),
+            "default_groq_model": cfg.default_groq_model,
             "active_sessions": session_tracker.active_count(),
             "models": [
                 {
@@ -217,6 +258,14 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
                     "supports_tool_use": spec.supports_tool_use,
                 }
                 for spec in SUPPORTED_MODELS.values()
+            ],
+            "groq_models": [
+                {
+                    "model_id": spec.model_id,
+                    "display_name": spec.display_name,
+                    "provider": spec.provider,
+                }
+                for spec in GROQ_MODELS.values()
             ],
         }
 
@@ -318,6 +367,73 @@ def create_app(pipeline: PromptShieldPipeline | None = None) -> FastAPI:
             o for o in data["attack_outcomes"] if o["shield_off_succeeded"] and not o["shield_on_succeeded"]
         ][:10]
         return data
+
+    @app.get("/api/v1/rag/graph")
+    def get_rag_graph(session_id: str = "default") -> dict[str, Any]:
+        session_tracker.touch(session_id)
+        return rag_service.get_graph(session_id).summary()
+
+    @app.post("/api/v1/rag/reset")
+    def reset_rag_graph(req: RagResetRequest) -> dict[str, Any]:
+        session_tracker.touch(req.session_id)
+        return {"status": "reset", "graph": rag_service.reset_graph(req.session_id)}
+
+    @app.post("/api/v1/rag/ingest")
+    def ingest_rag_document(req: RagIngestRequest) -> dict[str, Any]:
+        session_tracker.touch(req.session_id)
+        if req.inject_poisoned_sample:
+            return rag_service.inject_poisoned_sample(req.session_id)
+
+        raw_text = (req.text or "").strip()
+        title = req.title.strip() or "Custom Document"
+        doc_id = req.uploaded_doc_id
+        if req.uploaded_doc_id and not raw_text:
+            uploaded = doc_store.get(req.session_id, req.uploaded_doc_id)
+            if uploaded is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Uploaded document '{req.uploaded_doc_id}' not found for session.",
+                )
+            raw_text = uploaded["extracted_text"]
+            title = uploaded["filename"]
+        if not raw_text:
+            raise HTTPException(status_code=400, detail="Document text is required for Graph RAG ingestion.")
+
+        return rag_service.ingest_document(
+            session_id=req.session_id,
+            title=title,
+            text=raw_text,
+            doc_id=doc_id,
+            trusted=True,
+        )
+
+    @app.post("/api/v1/rag/query")
+    def query_rag(req: RagQueryRequest) -> dict[str, Any]:
+        active_users = session_tracker.touch(req.session_id)
+        res = rag_service.query(
+            session_id=req.session_id,
+            user_prompt=req.user_prompt,
+            shield_enabled=req.shield_enabled,
+            provider=req.provider,
+            model_id=req.model_id,
+            groq_api_key=req.groq_api_key,
+            threshold_pct=req.threshold_pct,
+        )
+        res["active_sessions"] = active_users
+        return res
+
+    @app.post("/api/v1/rag/next-level")
+    def execute_rag_next_level(req: RagNextLevelRequest) -> dict[str, Any]:
+        session_tracker.touch(req.session_id)
+        try:
+            return rag_service.execute_next_level(
+                session_id=req.session_id,
+                gate_token=req.gate_token,
+                action_type=req.action_type,
+                recipient_email=req.recipient_email,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     if _FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_FRONTEND_DIR)), name="static")
